@@ -1499,7 +1499,11 @@ impl TamagotchiApp {
                 let b = ((brut & 0x1F) * 255 / 31) as u8;
                 pixels.push(egui::Color32::from_rgb(r, v, b));
         }
-            let image = egui::ColorImage { size: [d.width, d.height], pixels };
+            let image = egui::ColorImage {
+                size: [d.width, d.height],
+                source_size: egui::vec2(d.width as f32, d.height as f32),
+                pixels,
+            };
             let options = egui::TextureOptions::NEAREST;
             match &mut self.ecran {
                 Some(texture) => texture.set(image, options),

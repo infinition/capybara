@@ -65,6 +65,7 @@ fn main() -> eframe::Result<()> {
         // force un fond opaque. Les modes accueil et inspection remettent
         // le decor a l'execution, ce sens la marchant bien.
         .with_decorations(false)
+        .with_has_shadow(false)
         .with_resizable(true);
     if let Some(icone) = icone() {
         fenetre = fenetre.with_icon(icone);
