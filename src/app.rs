@@ -368,6 +368,18 @@ pub struct TamagotchiApp {
     tray: Option<crate::tray::Tray>,
 }
 
+/// Travail accorde a une image, en millisecondes, selon la vitesse demandee.
+///
+/// A 60 images par seconde, un budget fixe de 40 ms plafonne la machine a 2,4
+/// fois le temps reel meme quand elle pourrait davantage. Le budget suit donc
+/// la vitesse jusqu'a 200 ms d'image, cinq par seconde : au dela, l'interface
+/// ne repond plus assez pour rester utile pendant une verification.
+fn budget_d_une_image(budget_ms: u64, vitesse: f32) -> u64 {
+    ((budget_ms as f32) * vitesse.clamp(1.0, 8.0))
+        .min(200.0)
+        .max(1.0) as u64
+}
+
 impl TamagotchiApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::new_for_machine(cc, None)
@@ -740,7 +752,10 @@ impl TamagotchiApp {
             Ok(report) => {
                 self.load_path_input = nouveau_chemin;
                 self.mode_applique = None;
-                self.ecran = None;
+                // La texture de l'ecran n'est pas relachee ici : elle est
+                // redimensionnee en place au prochain rafraichissement. La
+                // liberer pendant l'image qui vient de la peindre fait detruire
+                // une ressource encore referencee par le rendu.
                 self.table_scenes = None;
                 // Les dumps Earth et Land ont ete extraits pile faible : sans
                 // cela le firmware affiche son message et s'eteint aussitot.
@@ -3383,6 +3398,13 @@ impl eframe::App for TamagotchiApp {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let now = std::time::Instant::now();
+        // Les papiers sont relus avant tout dessin. Liberes plus tard dans la
+        // meme image, leurs anciennes textures seraient detruites alors que le
+        // rendu en cours les reference encore, et wgpu rejette la soumission.
+        if self.papier_a_relire {
+            self.papier_a_relire = false;
+            self.recharger_le_papier(ctx);
+        }
         #[cfg(target_os = "windows")]
         self.decouper_la_fenetre(ctx, _frame);
         // Resultat de la recherche de cle, s'il est arrive.
@@ -3646,7 +3668,8 @@ impl eframe::App for TamagotchiApp {
         let debut_emulation = std::time::Instant::now();
         if self.machine.is_running && self.vitesse > 0.0 {
             let debut = std::time::Instant::now();
-            let limite = std::time::Duration::from_millis(self.budget_ms.max(1));
+            let limite =
+                std::time::Duration::from_millis(budget_d_une_image(self.budget_ms, self.vitesse));
             // Une seconde de console vaut 96 millions de cycles : c'est ce que
             // le firmware declare en armant son SysTick a 95999 pour une
             // milliseconde. La dette suit donc le temps reel, multipliee par la
@@ -3759,10 +3782,6 @@ impl eframe::App for TamagotchiApp {
             }
         });
 
-        if self.papier_a_relire {
-            self.papier_a_relire = false;
-            self.recharger_le_papier(ctx);
-        }
         if self.machine.is_running {
             if let Some(mode) = self.restoring_mode.take() {
                 self.mode = mode;
@@ -4179,20 +4198,22 @@ impl eframe::App for TamagotchiApp {
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(self.i18n.choisir("Vitesse :", "Speed:")).strong());
-                            // Deux positions, et pas davantage. L'emulation
-                            // tient tout juste le temps reel : au dessus, la
-                            // machine donne deja tout et le reglage ne change
-                            // rien. Le diagnostic affiche la vitesse atteinte,
-                            // c'est le chiffre a regarder.
-                            for (nom, v) in [
-                                (self.i18n.choisir("Pause", "Pause"), 0.0_f32),
-                                (self.i18n.choisir("Temps reel", "Real time"), 1.0),
-                            ] {
-                                let choisi = if v.is_infinite() {
-                                    self.vitesse.is_infinite()
-                                } else {
-                                    (self.vitesse - v).abs() < 0.01
-                                };
+                            // Les multiples au dela du temps reel servent a la
+                            // verification d'un firmware, pas au jeu. Ils ne
+                            // promettent rien : le diagnostic affiche la
+                            // vitesse atteinte, qui plafonne au debit reel du
+                            // coeur sur la machine. Une heure de console peut
+                            // donc prendre quinze minutes, ou rester a une
+                            // heure si l'hote ne suit pas.
+                            let choix: [(std::borrow::Cow<'_, str>, f32); 5] = [
+                                (self.i18n.choisir("Pause", "Pause").into(), 0.0_f32),
+                                ("x0.5".into(), 0.5),
+                                (self.i18n.choisir("Temps reel", "Real time").into(), 1.0),
+                                ("x2".into(), 2.0),
+                                ("x4".into(), 4.0),
+                            ];
+                            for (nom, v) in choix {
+                                let choisi = (self.vitesse - v).abs() < 0.01;
                                 if ui.selectable_label(choisi, nom).clicked() {
                                     self.vitesse = v;
                                     self.cycles_dus = 0.0;
@@ -4457,5 +4478,23 @@ impl eframe::App for TamagotchiApp {
             &mut self.active_modal,
             &self.flash_inspector,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_vitesse {
+    use super::budget_d_une_image;
+
+    #[test]
+    fn le_budget_suit_la_vitesse_demandee() {
+        assert_eq!(budget_d_une_image(40, 1.0), 40);
+        assert_eq!(budget_d_une_image(40, 2.0), 80);
+        assert_eq!(budget_d_une_image(40, 4.0), 160);
+    }
+
+    #[test]
+    fn le_budget_est_borne_pour_garder_l_interface() {
+        assert_eq!(budget_d_une_image(40, 8.0), 200);
+        assert_eq!(budget_d_une_image(0, 1.0), 1);
     }
 }
