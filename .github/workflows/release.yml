@@ -69,8 +69,9 @@ jobs:
           # Apple Silicon seulement. Les images macOS Intel sont en fin de vie
           # chez GitHub et la file ne se vidait plus : le travail restait en
           # attente d'un runner pendant que les trois autres avaient fini. Un
-          # Mac Intel compile depuis la source.
-          - os: macos-14
+          # Mac Intel compile depuis la source. macos-15 remplace macos-14,
+          # retire des runners disponibles.
+          - os: macos-15
             cible: aarch64-apple-darwin
             nom: macos-apple-silicon
     runs-on: ${{ matrix.os }}
