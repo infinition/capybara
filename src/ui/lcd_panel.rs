@@ -85,6 +85,60 @@ fn contour_oeuf(centre: Pos2, largeur: f32, hauteur: f32, cotes: usize) -> Vec<P
         .collect()
 }
 
+/// Contour d'un rectangle a coins arrondis, du bas gauche dans le sens des
+/// aiguilles.
+///
+/// Sert de silhouette au MyLab : son boitier est un rectangle debout, pas un
+/// oeuf. Le contour est convexe, egui peut donc le remplir et la fenetre
+/// transparente le decouper comme celui des autres modeles.
+fn contour_rectangle_arrondi(rect: Rect, rayon: f32, pas: usize) -> Vec<Pos2> {
+    let rayon = rayon.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let coins = [
+        (pos2(rect.max.x - rayon, rect.max.y - rayon), 0.0_f32),
+        (pos2(rect.min.x + rayon, rect.max.y - rayon), 90.0),
+        (pos2(rect.min.x + rayon, rect.min.y + rayon), 180.0),
+        (pos2(rect.max.x - rayon, rect.min.y + rayon), 270.0),
+    ];
+    let mut contour = Vec::with_capacity(4 * (pas + 1));
+    for (centre, depart) in coins {
+        for i in 0..=pas {
+            let angle = (depart + 90.0 * i as f32 / pas as f32).to_radians();
+            contour.push(pos2(
+                centre.x + rayon * angle.cos(),
+                centre.y + rayon * angle.sin(),
+            ));
+        }
+    }
+    contour
+}
+
+/// Contour de la calotte du MyLab : un bandeau haut aux coins superieurs
+/// arrondis, aux bords bas droits pour se poser sur le corps sans le decouvrir.
+fn contour_bandeau(rect: Rect, rayon: f32, pas: usize) -> Vec<Pos2> {
+    let rayon = rayon.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let mut contour = Vec::with_capacity(2 * (pas + 1) + 4);
+    contour.push(pos2(rect.min.x, rect.max.y));
+    contour.push(pos2(rect.min.x, rect.min.y + rayon));
+    let coin_gauche = pos2(rect.min.x + rayon, rect.min.y + rayon);
+    for i in 1..=pas {
+        let angle = (180.0 + 90.0 * i as f32 / pas as f32).to_radians();
+        contour.push(pos2(
+            coin_gauche.x + rayon * angle.cos(),
+            coin_gauche.y + rayon * angle.sin(),
+        ));
+    }
+    let coin_droit = pos2(rect.max.x - rayon, rect.min.y + rayon);
+    for i in 1..=pas {
+        let angle = (270.0 + 90.0 * i as f32 / pas as f32).to_radians();
+        contour.push(pos2(
+            coin_droit.x + rayon * angle.cos(),
+            coin_droit.y + rayon * angle.sin(),
+        ));
+    }
+    contour.push(pos2(rect.max.x, rect.max.y));
+    contour
+}
+
 /// Decoupe de la fenetre transparente qui entoure l'ecran, en morceaux
 /// convexes a superposer.
 ///
@@ -373,6 +427,7 @@ impl LcdPanel {
         ui: &mut Ui,
         available_rect: Rect,
         display: &DisplayController,
+        mylab: bool,
         ecran: Option<&TextureHandle>,
         shell_color: ShellColor,
         angle_molette: f32,
@@ -380,6 +435,20 @@ impl LcdPanel {
         enfonces: Enfonces,
         souris: crate::touches::Souris,
     ) -> Commandes {
+        // Le MyLab a son propre boitier : ecran paysage, trois boutons et pas
+        // de molette. Le dessin de la Paradise reste inchange.
+        if mylab {
+            return Self::render_mylab(
+                ui,
+                available_rect,
+                display,
+                ecran,
+                shell_color,
+                habits,
+                enfonces,
+                souris,
+            );
+        }
         let habillage = habits.reglages;
         let couleurs = shell_color.couleurs();
         let (corps_col, calotte_col, ombre_col, bouton_col) =
@@ -1074,6 +1143,255 @@ impl LcdPanel {
         }
         peintre.rect_stroke(roue, arrondi, Stroke::new(1.5, ombre_col));
 
+        commandes
+    }
+
+    /// Dessine la coque du MyLab et rend l'etat de ses trois boutons.
+    ///
+    /// Le boitier est debout, 9,4 cm sur 11,5 cm, avec un ecran paysage de
+    /// 160 x 128 dans la moitie haute. Il n'a ni antenne ni molette : les
+    /// commandes sont les trois boutons sous l'ecran.
+    fn render_mylab(
+        ui: &mut Ui,
+        available_rect: Rect,
+        display: &DisplayController,
+        ecran: Option<&TextureHandle>,
+        shell_color: ShellColor,
+        habits: &Habits<'_>,
+        enfonces: Enfonces,
+        souris: crate::touches::Souris,
+    ) -> Commandes {
+        let habillage = habits.reglages;
+        let couleurs = shell_color.couleurs();
+        let rvb = |c: Option<[u8; 3]>, defaut: Color32| {
+            c.map(|[r, v, b]| Color32::from_rgb(r, v, b)).unwrap_or(defaut)
+        };
+        let opaque = |couleur: Color32, opacite: f32| -> Color32 {
+            let a = (opacite.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Color32::from_rgba_unmultiplied(couleur.r(), couleur.g(), couleur.b(), a)
+        };
+        let corps_col = opaque(
+            rvb(habillage.corps_couleur, couleurs.corps),
+            habillage.corps_opacite,
+        );
+        let ombre_col = opaque(
+            rvb(habillage.bordure_couleur, couleurs.ombre),
+            habillage.bordure_opacite,
+        );
+        let calotte_col = opaque(
+            rvb(habillage.chapeau_couleur, couleurs.calotte),
+            habillage.chapeau_opacite,
+        );
+        let bouton_col = opaque(
+            rvb(habillage.bouton_couleur, couleurs.bouton),
+            habillage.bouton_opacite,
+        );
+        let accent_col = couleurs.accent;
+        let mut commandes = Commandes::default();
+
+        // Le boitier est moins large que haut. La hauteur commande, la largeur
+        // en decoule pour ne pas deformer la coque.
+        const RAPPORT_CORPS: f32 = 9.4 / 11.5;
+        let hauteur = (available_rect.height() * 0.96)
+            .min(available_rect.width() * 0.96 / RAPPORT_CORPS)
+            .min(720.0);
+        let largeur = hauteur * RAPPORT_CORPS;
+        let centre = available_rect.center();
+        let coque = Rect::from_center_size(centre, vec2(largeur, hauteur));
+        let rayon_corps = largeur * 0.10;
+        // Repere carre de la coque, celui dans lequel les papiers ont ete
+        // composes.
+        let repere = Rect::from_center_size(centre, vec2(hauteur, hauteur));
+        let contour = contour_rectangle_arrondi(coque, rayon_corps, 10);
+
+        ui.painter().add(Shape::convex_polygon(
+            contour.clone(),
+            corps_col,
+            Stroke::new(2.5, ombre_col),
+        ));
+        if let Some(texture) = habits.coque {
+            ui.painter()
+                .add(peindre_texture(&contour, repere, texture.id()));
+        }
+
+        // Le couvercle, en haut du boitier.
+        let hauteur_couverture = hauteur * 0.16;
+        let couverture = Rect::from_min_max(
+            coque.min,
+            pos2(coque.max.x, coque.min.y + hauteur_couverture),
+        );
+        let calotte = contour_bandeau(couverture, rayon_corps, 10);
+        ui.painter().add(Shape::convex_polygon(
+            calotte.clone(),
+            calotte_col,
+            Stroke::NONE,
+        ));
+        let texture_calotte = habits.chapeau.or(habits.coque);
+        if let Some(texture) = texture_calotte {
+            ui.painter()
+                .add(peindre_texture(&calotte, repere, texture.id()));
+        }
+        ui.painter().line_segment(
+            [
+                pos2(coque.min.x + rayon_corps * 0.5, couverture.max.y),
+                pos2(coque.max.x - rayon_corps * 0.5, couverture.max.y),
+            ],
+            Stroke::new(1.5, ombre_col),
+        );
+
+        // Ecran paysage, sous le couvercle.
+        let ecran_largeur = largeur * 0.84;
+        let rapport = if display.width > 0 {
+            (display.height as f32 / display.width as f32).clamp(0.5, 1.2)
+        } else {
+            0.8
+        };
+        let ecran_hauteur = ecran_largeur * rapport;
+        let ecran_rect = Rect::from_center_size(
+            pos2(
+                centre.x,
+                coque.min.y + hauteur_couverture + hauteur * 0.06 + ecran_hauteur * 0.5,
+            ),
+            vec2(ecran_largeur, ecran_hauteur),
+        );
+        let arrondi = ecran_largeur * 0.045;
+        // Ombre portee de la dalle, en couches concentriques.
+        for i in (1..=4).rev() {
+            let t = i as f32 / 4.0;
+            ui.painter().rect_filled(
+                ecran_rect.expand(ecran_largeur * 0.035 * t),
+                arrondi + 3.0 * t,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (26.0 * (1.0 - t) + 8.0) as u8),
+            );
+        }
+        // La vitre, un liseré clair autour de la dalle.
+        let epaisseur = ecran_largeur * 0.02;
+        let [r, v, b] = habillage.vitre_couleur;
+        ui.painter().rect_filled(
+            ecran_rect.expand(epaisseur),
+            arrondi + epaisseur,
+            Color32::from_rgb(r, v, b),
+        );
+        match ecran {
+            Some(texture) => {
+                ui.painter()
+                    .add(dalle_arrondie(ecran_rect, arrondi, texture.id()));
+            }
+            None => {
+                ui.painter().rect_filled(ecran_rect, arrondi, Color32::BLACK);
+            }
+        }
+        ui.painter().rect_stroke(
+            ecran_rect,
+            arrondi,
+            Stroke::new(1.5, Color32::from_rgb(60, 60, 66)),
+        );
+
+        // Le mot du couvercle suit la personnalisation, comme sur la Paradise.
+        if habillage.titre_visible && !habillage.titre.trim().is_empty() {
+            let couleur = opaque(
+                habillage
+                    .titre_couleur
+                    .map(|[r, v, b]| Color32::from_rgb(r, v, b))
+                    .unwrap_or(accent_col),
+                habillage.titre_opacite,
+            );
+            let taille = (ecran_largeur * 0.10 * habillage.titre_taille.clamp(0.3, 3.0))
+                .clamp(5.0, 40.0);
+            ui.painter().text(
+                pos2(
+                    centre.x,
+                    coque.min.y
+                        + hauteur_couverture * 0.55
+                        + hauteur * habillage.titre_dy.clamp(-0.2, 0.2),
+                ),
+                egui::Align2::CENTER_CENTER,
+                habillage.titre.trim(),
+                egui::FontId::proportional(taille),
+                couleur,
+            );
+        }
+
+        // Trois boutons alignes sous l'ecran, comme sur la console.
+        let rayon = (largeur * 0.075).max(9.0) * habillage.boutons_taille.clamp(0.3, 2.5);
+        let ligne = (ecran_rect.max.y + hauteur * 0.10)
+            .min(coque.max.y - rayon - hauteur * 0.05)
+            + hauteur * habillage.boutons_dy.clamp(-0.2, 0.2);
+        let ecart = largeur * 0.235 * habillage.boutons_ecart.clamp(0.2, 2.5);
+        let teinte_bouton = bouton_col;
+        let bouton = |ui: &mut Ui, centre: Pos2, etiquette: &str, enfonce: bool| -> EtatBouton {
+            let zone = Rect::from_center_size(centre, vec2(rayon * 2.0, rayon * 2.0));
+            let reponse = ui.allocate_rect(zone, Sense::click_and_drag());
+            let etat = EtatBouton {
+                maintenu: reponse.is_pointer_button_down_on(),
+                clique: reponse.clicked(),
+            };
+            let vu_enfonce = etat.maintenu || enfonce;
+            let peintre = ui.painter();
+            let decalage = if vu_enfonce { 1.5 } else { 0.0 };
+            peintre.circle_filled(pos2(centre.x, centre.y + 2.0), rayon * 1.12, ombre_col);
+            peintre.circle_filled(
+                pos2(centre.x, centre.y + decalage),
+                rayon,
+                if vu_enfonce { teinte_bouton.gamma_multiply(0.75) } else { teinte_bouton },
+            );
+            if !vu_enfonce {
+                peintre.circle_filled(
+                    pos2(centre.x - rayon * 0.28, centre.y - rayon * 0.30),
+                    rayon * 0.30,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+                );
+            }
+            peintre.circle_stroke(
+                pos2(centre.x, centre.y + decalage),
+                rayon,
+                Stroke::new(1.5, ombre_col),
+            );
+            peintre.text(
+                pos2(centre.x, centre.y + decalage),
+                egui::Align2::CENTER_CENTER,
+                etiquette,
+                egui::FontId::monospace(12.0),
+                ombre_col.gamma_multiply(0.8),
+            );
+            etat
+        };
+
+        commandes.bouton_a = bouton(ui, pos2(centre.x - ecart, ligne), "A", enfonces.a);
+        commandes.bouton_b = bouton(ui, pos2(centre.x, ligne), "B", enfonces.b);
+        commandes.bouton_c = bouton(ui, pos2(centre.x + ecart, ligne), "C", enfonces.c);
+
+        // Clic sur l'ecran : gauche vaut A, droit vaut B, bouton du milieu vaut
+        // C. Le MyLab n'a pas de molette, cet appui ne vise donc rien.
+        let sur_ecran = ui.allocate_rect(ecran_rect, Sense::click_and_drag());
+        let (gauche, droit, milieu) = if sur_ecran.is_pointer_button_down_on() {
+            ui.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.secondary_down(),
+                    i.pointer.middle_down(),
+                )
+            })
+        } else {
+            (false, false, false)
+        };
+        for (bouton, clique, tenu) in [
+            (souris.primaire, sur_ecran.clicked(), gauche),
+            (souris.secondaire, sur_ecran.secondary_clicked(), droit),
+            (souris.milieu, sur_ecran.middle_clicked(), milieu),
+        ] {
+            let cible = match bouton {
+                crate::touches::Bouton::Aucun | crate::touches::Bouton::Molette => continue,
+                crate::touches::Bouton::A => &mut commandes.bouton_a,
+                crate::touches::Bouton::B => &mut commandes.bouton_b,
+                crate::touches::Bouton::C => &mut commandes.bouton_c,
+            };
+            cible.clique |= clique;
+            cible.maintenu |= tenu;
+        }
+
+        commandes.contour = contour;
+        commandes.antenne = Rect::NOTHING;
         commandes
     }
 }

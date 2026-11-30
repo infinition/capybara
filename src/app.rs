@@ -857,6 +857,10 @@ impl TamagotchiApp {
     /// par image de l'interface suffit : le firmware echantillonne l'encodeur
     /// dans son interruption de base de temps.
     fn tourner_molette(&mut self, sens: i32) {
+        // Le MyLab n'a pas de molette : ses fleches ne doivent rien tourner.
+        if self.machine.periph.display.my_lab {
+            return;
+        }
         const AVANT: [(bool, bool); 4] = [(false, true), (false, false), (true, false), (true, true)];
         let mut phases: Vec<(bool, bool)> = AVANT.to_vec();
         if sens < 0 {
@@ -1283,7 +1287,7 @@ impl TamagotchiApp {
     }
 
     fn lcd_only(&self) -> bool {
-        self.screen_only || self.machine.periph.display.my_lab
+        self.screen_only
     }
 
     fn dessiner_ecran_seul(&mut self, ctx: &Context, ui: &mut egui::Ui, zone: egui::Rect, response: &egui::Response) {
@@ -1359,6 +1363,7 @@ impl TamagotchiApp {
             ui,
             zone,
             &self.machine.periph.display,
+            self.machine.periph.display.my_lab,
             self.ecran.as_ref(),
             self.shell_color,
             self.angle_molette,
