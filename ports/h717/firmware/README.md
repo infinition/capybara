@@ -87,8 +87,8 @@ game runs fast enough or that link deadlines are met.
 | --- | --- | --- |
 | TX | 43 | RX |
 | RX | 44 | TX |
-| GND | — | GND |
-| 3V3 | — | Leave disconnected |
+| GND | - | GND |
+| 3V3 | - | Leave disconnected |
 
 Use crossed TX/RX and a common ground, with independent power for Tama. The
 frontend configures UART1 to **460800 baud, 8 data bits, no parity, one stop bit,
