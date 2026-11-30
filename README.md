@@ -4,7 +4,7 @@
 
 # Capybara
 
-**A bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise firmware.**
+**A bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise and My Lab firmware.**
 
 https://infinition.github.io/capybara/
 
@@ -29,6 +29,10 @@ modelled from measurement.
 The firmware boots, the egg hatches, the clock keeps running while the window is
 closed, the gauges fall, the console sleeps and wakes, and your save survives a
 reboot of your computer.
+
+My Lab firmware runs too. It gets its own shell, a landscape rectangle with
+three buttons and no dial, drawn at its native 160 x 128. A folder you pick on
+your computer stands in for the console's SD card.
 
 <div align="center">
 <img src="assets/screenshots/console.png" alt="Capybara running a Land edition dump" width="880">
@@ -239,6 +243,7 @@ left over from an earlier name is moved there once, automatically.
 | Sound | Complete |
 | Serial link, page `0x4000B000` | UART1 modelled, host bridge at 460800 baud, needs a virtual COM pairing tool |
 | Editions | Land, Water, Sky and Jade Forest tested. White Glacier and Orange Tropical are untested and may not run yet |
+| My Lab | Boots and plays in its own landscape shell. Its SD card is read-only, served from a local folder |
 
 ### Build
 
@@ -318,6 +323,10 @@ SNC73410 modelises a la mesure.
 Le firmware demarre, l'oeuf eclot, l'horloge continue de tourner fenetre
 fermee, les jauges descendent, la console s'endort et se reveille, et votre
 sauvegarde survit a l'extinction de l'ordinateur.
+
+Le firmware My Lab tourne aussi. Il a sa propre coque, un rectangle paysage
+avec trois boutons et sans molette, dessine dans sa resolution native de
+160 x 128. Un dossier choisi sur votre ordinateur tient lieu de carte SD.
 
 <div align="center">
 <img src="assets/screenshots/console.png" alt="Capybara faisant tourner un dump de l'edition Land" width="880">
@@ -515,6 +524,7 @@ tout seul.
 | Son | Complet |
 | Lien serie, page `0x4000B000` | UART1 modelise, pont hote a 460800 bauds, demande un logiciel d'appairage de ports |
 | Editions | Land, Water, Sky et Jade Forest eprouvees. White Glacier et Orange Tropical ne sont pas testees et peuvent ne pas fonctionner |
+| My Lab | Demarre et se joue dans sa propre coque paysage. Sa carte SD est en lecture seule, servie depuis un dossier local |
 
 ### Compiler
 

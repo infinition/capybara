@@ -6,7 +6,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <meta name="theme-color" content="#0D0F12">
-<meta name="description" content="Capybara, a bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise firmware.">
+<meta name="description" content="Capybara, a bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise and My Lab firmware.">
 <link rel="icon" href="assets/capybara.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/capybara.png">
 <title>Capybara</title>
@@ -177,7 +177,7 @@ footer p{max-width:78ch;margin:0 0 12px}
     <div>
       <div class="eyebrow" data-t="hero.eyebrow">Bare-metal emulator · Sonix SNC73410</div>
       <h1>Capybara</h1>
-      <p class="lede" data-t="hero.lede">The real factory firmware of your Tamagotchi Paradise, on your computer. Not a reimplementation of the game: an ARMv7-M core written from scratch in Rust, with the undocumented SNC73410 peripherals modelled from measurement.</p>
+      <p class="lede" data-t="hero.lede">The real factory firmware of your Tamagotchi Paradise, on your computer. My Lab firmware runs too, in its own landscape shell, with an SD card backed by a folder. Not a reimplementation of the game: an ARMv7-M core written from scratch in Rust, with the undocumented SNC73410 peripherals modelled from measurement.</p>
     </div>
     <div class="device-stage">
       <div class="device">
@@ -313,6 +313,7 @@ footer p{max-width:78ch;margin:0 0 12px}
         <tr><td data-t="state.sound">Sound</td><td><span class="chip c-done" data-t="chip.partial">complete</span></td></tr>
         <tr><td data-t="state.uart">Serial link</td><td><span class="chip c-done" data-t="chip.partial2">complete</span></td></tr>
         <tr><td data-t="state.ed">Editions</td><td><span class="chip c-p1" data-t="chip.ed">Land, Water, Sky and Jade Forest tested; White Glacier and Orange Tropical untested</span></td></tr>
+        <tr><td data-t="state.mylab">My Lab</td><td><span class="chip c-p1" data-t="chip.mylab">boots and plays; SD card read-only from a local folder</span></td></tr>
       </tbody>
     </table>
   </div>
@@ -386,7 +387,7 @@ footer p{max-width:78ch;margin:0 0 12px}
     "nav.what":"Ce que c'est",
     "nav.state":"État",
     "hero.eyebrow":"Émulateur bare-metal · Sonix SNC73410",
-    "hero.lede":"Le vrai firmware d'usine de votre Tamagotchi Paradise, sur votre ordinateur. Pas une réimplémentation du jeu : un cœur ARMv7-M écrit de zéro en Rust, avec les périphériques non documentés du SNC73410 modélisés à la mesure.",
+    "hero.lede":"Le vrai firmware d'usine de votre Tamagotchi Paradise, sur votre ordinateur. Le firmware My Lab tourne aussi, dans sa propre coque paysage, avec une carte SD adossée à un dossier. Pas une réimplémentation du jeu : un cœur ARMv7-M écrit de zéro en Rust, avec les périphériques non documentés du SNC73410 modélisés à la mesure.",
     "spec.mcu":"MCU",
     "spec.mcu_sub":"Cortex-M3 double cœur",
     "spec.flash":"Flash",
@@ -448,6 +449,8 @@ footer p{max-width:78ch;margin:0 0 12px}
     "chip.partial":"complet",
     "chip.partial2":"complet",
     "chip.ed":"Land, Water, Sky et Jade Forest éprouvées ; White Glacier et Orange Tropical pas testées",
+    "state.mylab":"My Lab",
+    "chip.mylab":"démarre et se joue ; carte SD en lecture seule depuis un dossier",
     "state.note":"Derrière tout cela : le brochage, la vraie carte mémoire, le format des load tables Sonix, la dérivation de clé AES, et les seize défauts de décodage ARMv7-M trouvés en faisant tourner du vrai code. Tout a été mesuré sur le matériel, rien n'a été supposé.",
     "src.h2":"Compiler soi-même",
     "src.intro":"Rien n'oblige à faire confiance à un binaire. Le code est ouvert et la compilation tient en une ligne.",
