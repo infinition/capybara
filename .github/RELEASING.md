@@ -9,13 +9,13 @@ workflows. Tag-triggered releases use the workflow from the tagged commit.
 Push a version tag on the commit to publish:
 
 ```sh
-git tag v0.2.2-plus.1
-git push origin v0.2.2-plus.1
+git tag v0.2.3
+git push origin v0.2.3
 ```
 
 Alternatively, after this workflow is on the default branch, open
 **Actions → Release → Run workflow**, select the branch to build, and enter a
-new version tag such as `v0.2.2-plus.1`. The workflow creates the tag and Release
+new version tag such as `v0.2.3`. The workflow creates the tag and Release
 after all three platform builds succeed. Existing tags pointing to a different
 commit are rejected.
 

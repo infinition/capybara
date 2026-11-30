@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release tag, e.g. v0.2.2-plus.1 (built from the selected branch)'
+        description: 'Release tag, e.g. v0.2.3 (built from the selected branch)'
         required: true
         type: string
 
