@@ -740,7 +740,10 @@ impl TamagotchiApp {
             Ok(report) => {
                 self.load_path_input = nouveau_chemin;
                 self.mode_applique = None;
-                self.ecran = None;
+                // La texture de l'ecran n'est pas relachee ici : elle est
+                // redimensionnee en place au prochain rafraichissement. La
+                // liberer pendant l'image qui vient de la peindre fait detruire
+                // une ressource encore referencee par le rendu.
                 self.table_scenes = None;
                 // Les dumps Earth et Land ont ete extraits pile faible : sans
                 // cela le firmware affiche son message et s'eteint aussitot.
@@ -3383,6 +3386,13 @@ impl eframe::App for TamagotchiApp {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let now = std::time::Instant::now();
+        // Les papiers sont relus avant tout dessin. Liberes plus tard dans la
+        // meme image, leurs anciennes textures seraient detruites alors que le
+        // rendu en cours les reference encore, et wgpu rejette la soumission.
+        if self.papier_a_relire {
+            self.papier_a_relire = false;
+            self.recharger_le_papier(ctx);
+        }
         #[cfg(target_os = "windows")]
         self.decouper_la_fenetre(ctx, _frame);
         // Resultat de la recherche de cle, s'il est arrive.
@@ -3759,10 +3769,6 @@ impl eframe::App for TamagotchiApp {
             }
         });
 
-        if self.papier_a_relire {
-            self.papier_a_relire = false;
-            self.recharger_le_papier(ctx);
-        }
         if self.machine.is_running {
             if let Some(mode) = self.restoring_mode.take() {
                 self.mode = mode;
