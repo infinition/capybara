@@ -21,6 +21,8 @@ pub mod xip;
 
 pub use adc::SarAdc;
 pub use crc::{Calcul, ChecksumUnit};
+#[cfg(not(feature = "embedded"))]
+pub use crypto::{CryptoController, OperationAes};
 pub use display::{DisplayController, LCD_HEIGHT, LCD_WIDTH};
 pub use flashctl::{FlashController, Transfer};
 pub use fuses::FuseRegisters;
@@ -53,7 +55,7 @@ pub struct Peripherals {
     pub crc: ChecksumUnit,
     #[cfg(not(feature = "embedded"))]
     #[serde(default)]
-    pub crypto: crypto::Crypto,
+    pub crypto: CryptoController,
     pub adc_pile: AdcPile,
     #[serde(default)]
     pub tic: TicSysteme,
@@ -84,7 +86,7 @@ impl Default for Peripherals {
             flashctl: FlashController::default(),
             crc: ChecksumUnit::default(),
             #[cfg(not(feature = "embedded"))]
-            crypto: crypto::Crypto::default(),
+            crypto: CryptoController::default(),
             adc_pile: AdcPile::default(),
             tic: TicSysteme::default(),
             dma: DmaController::default(),

@@ -13,6 +13,8 @@ pub use pram::{Pram, PRAM_SIZE};
 pub use rom::BootRom;
 pub use sram::InternalSram;
 
+#[cfg(not(feature = "embedded"))]
+use crate::emulator::aes::Aes;
 use crate::emulator::cpu::nvic::Nvic;
 use crate::emulator::peripherals::Peripherals;
 use alloc::collections::BTreeMap;
@@ -101,6 +103,9 @@ pub mod periph {
     /// Controleur de la flash SPI NOR externe et son DMA.
     pub const FLASH_CTL: u32 = 0x4002_2000;
     pub const IDMA1: u32 = 0x4002_5000;
+    /// Moteur cryptographique AES. Le bootloader MyLab s'en sert pour
+    /// dechiffrer le UserFW qu'il charge en PRAM avant de lui passer la main.
+    pub const CRYPTO: u32 = 0x4002_9000;
     pub const IDMA0: u32 = 0x4002_B000;
     /// Controleur de la fenetre XIP cachee.
     pub const XIP_CTRL: u32 = 0x4002_F000;
@@ -136,6 +141,7 @@ pub mod periph {
             SPI1 => "SPI1",
             FLASH_CTL => "FLASH_CTL",
             IDMA1 => "IDMA1",
+            CRYPTO => "CRYPTO",
             IDMA0 => "IDMA0",
             XIP_CTRL => "XIP_CTRL",
             GPIO1 => "GPIO1",
@@ -758,6 +764,42 @@ impl MemoryBus {
         p.crc.resultat = crc as u32;
     }
 
+    /// Realise le calcul AES demande par le moteur cryptographique.
+    ///
+    /// Chaque bloc source est chiffre et depose a la destination. Le
+    /// bootloader s'en sert pour produire le flux d'un CTR et fait lui-meme le
+    /// ou exclusif avec la charge utile. La cle est deposee en mots petit
+    /// boutistes puis consommee dans l'ordre inverse de ces octets.
+    #[cfg(not(feature = "embedded"))]
+    fn executer_aes(
+        &mut self,
+        op: crate::emulator::peripherals::OperationAes,
+        p: &mut Peripherals,
+    ) {
+        const MAX: usize = 1 << 20;
+        let taille = op.taille().min(MAX) & !15;
+        let aes = Aes::new(&op.cle_octets());
+        let mut nvic = Nvic::default();
+        let mut bloc = [0u8; 16];
+        for base in (0..taille).step_by(16) {
+            for (i, octet) in bloc.iter_mut().enumerate() {
+                *octet = self.read_u8(op.source.wrapping_add((base + i) as u32), p, &nvic);
+            }
+            let chiffre =
+                crate::emulator::peripherals::crypto::transformer_bloc(&aes, bloc);
+            for (i, octet) in chiffre.iter().enumerate() {
+                self.write_u8(
+                    op.destination.wrapping_add((base + i) as u32),
+                    *octet,
+                    p,
+                    &mut nvic,
+                );
+            }
+            p.crypto.blocs += 1;
+        }
+        p.crypto.status = 0;
+    }
+
     fn read_mmio_u32(&mut self, addr: u32, p: &mut Peripherals) -> u32 {
         let pc = self.current_pc;
         let valeur = self.lire_mmio(addr, p);
@@ -771,8 +813,6 @@ impl MemoryBus {
         let page = addr & !0xFFF;
         let off = addr & 0xFFF;
         match page {
-            #[cfg(not(feature = "embedded"))]
-            0x4002_9000 => p.crypto.read_reg(off),
             0x4000_7000 if off < 0x40 => p.timers.read_buzzer_reg(off),
             periph::CHECKSUM => p.crc.read_reg(off),
             // 0x4000E000 et 0x40007000 restent hors modele, et 0x4000A000
@@ -811,6 +851,8 @@ impl MemoryBus {
                 p.port2.read_reg(off)
             }
             periph::FLASH_CTL => p.flashctl.read_reg(off),
+            #[cfg(not(feature = "embedded"))]
+            periph::CRYPTO => p.crypto.read_reg(off),
             periph::XIP_CTRL => p.xip.read_reg(off),
             periph::FUSES => p.snsys.read_reg(off),
             p_ if (periph::TIMERS..=periph::TIMERS_LAST).contains(&p_) => p.timers.read_reg(off),
@@ -828,28 +870,6 @@ impl MemoryBus {
         let page = addr & !0xFFF;
         let off = addr & 0xFFF;
         match page {
-            #[cfg(not(feature = "embedded"))]
-            0x4002_9000 => {
-                if let Some((source, destination, length, mut key)) = p.crypto.write_reg(off, val) {
-                    let offset = |addr: u32| addr.checked_sub(map::SRAM_BASE).map(|n| n as usize);
-                    if let (Some(src), Some(dst)) = (offset(source), offset(destination)) {
-                        let length = length as usize;
-                        if length % 16 == 0 && src.saturating_add(length) <= self.sram.data.len()
-                            && dst.saturating_add(length) <= self.sram.data.len()
-                        {
-                            key.reverse();
-                            let aes = crate::emulator::aes::Aes::new(&key);
-                            for i in (0..length).step_by(16) {
-                                let mut block: [u8; 16] = self.sram.data[src+i..src+i+16].try_into().unwrap();
-                                block.reverse();
-                                let mut result = aes.encrypt_block(&block);
-                                result.reverse();
-                                self.sram.data[dst+i..dst+i+16].copy_from_slice(&result);
-                            }
-                        }
-                    }
-                }
-            }
             0x4000_7000 if off < 0x40 => p.timers.write_buzzer_reg(off, val),
             periph::SPI0 if off == 0x1C => {
                 let data = p.port0.read_reg(0) & (1 << 5) != 0;
@@ -897,6 +917,12 @@ impl MemoryBus {
             }
             periph::GPIO_PORT2 if crate::emulator::peripherals::GpioPort::handles(off) => {
                 p.port2.write_reg(off, val)
+            }
+            #[cfg(not(feature = "embedded"))]
+            periph::CRYPTO => {
+                if let Some(op) = p.crypto.write_reg(off, val) {
+                    self.executer_aes(op, p);
+                }
             }
             periph::XIP_CTRL => p.xip.write_reg(off, val),
             periph::FUSES => p.snsys.write_reg(off, val),
