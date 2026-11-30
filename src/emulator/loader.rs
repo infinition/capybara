@@ -110,7 +110,16 @@ impl FirmwareLoader {
 
         report.entry_sp = bus.pram.read_u32(0);
         report.entry_pc = bus.pram.read_u32(4);
-        report.bootable = report.entry_pc & 1 == 1;
+        let stack = report.entry_sp;
+        let reset = report.entry_pc & !1;
+        report.bootable = stack & 3 == 0
+            && ((0x1800_0000..=0x1804_0000).contains(&stack)
+                || (0x2000_0000..=0x2004_0000).contains(&stack))
+            && report.entry_pc & 1 != 0 && reset >= 8
+            && (reset as usize) < end - src;
+        if !report.bootable {
+            bus.pram.clear();
+        }
 
         Ok(report)
     }
@@ -203,7 +212,7 @@ fn install_boot_info(bus: &mut MemoryBus, table: &crate::emulator::sonix::LoadTa
 ///
 /// Deux sources, dans l'ordre : la variable d'environnement `SONIX_DEVICE_KEY`,
 /// puis un fichier `<dump>.key` contenant la valeur en hexadecimal.
-fn resolve_device_key(path: &Path) -> Option<u32> {
+pub fn resolve_device_key(path: &Path) -> Option<u32> {
     fn parse(s: &str) -> Option<u32> {
         let s = s.trim();
         let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
