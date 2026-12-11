@@ -243,7 +243,7 @@ impl ConsolePanel {
         ui.separator();
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("UART console").strong());
+            ui.label(RichText::new(i18n.choisir("UART console", "UART console")).strong());
             if ui.button(i18n.choisir("Effacer", "Clear")).clicked() {
                 uart.console_history.clear();
             }

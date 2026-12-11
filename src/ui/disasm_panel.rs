@@ -19,7 +19,7 @@ impl DisasmPanel {
     ) {
         ui.horizontal(|ui| {
             if *is_running {
-                if ui.button(RichText::new("⏸ Pause").strong()).clicked() {
+                if ui.button(RichText::new(i18n.choisir("⏸ Pause", "⏸ Pause")).strong()).clicked() {
                     *is_running = false;
                 }
             } else if ui.button(RichText::new(i18n.choisir("▶ Demarrer", "▶ Run")).strong().color(Color32::GREEN)).clicked() {

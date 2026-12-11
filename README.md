@@ -11,7 +11,7 @@ https://infinition.github.io/capybara/
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/infinition/capybara?include_prereleases)](https://github.com/infinition/capybara/releases)
 
-[English](#english) | [Français](#francais)
+[English](#english) | [Français](#francais) | [简体中文](#zhongwen)
 
 </div>
 
@@ -308,6 +308,197 @@ graphic or sound asset from the console is contained in this repository or in
 the published executables. Everything it needs is read from a device you own.
 
 Distributed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
+
+---
+
+<a name="zhongwen"></a>
+
+## 简体中文
+
+Capybara 能在你的电脑上运行 Tamagotchi Paradise 真机出厂时的原版固件。它不是对游戏的重新实现，而是一个用 Rust 从零编写的 ARMv7-M 内核，SNC73410 上那些没有公开文档的外设，都是靠实测建模出来的。
+
+固件会正常启动，蛋会孵化；窗口关闭后时钟照样走，各项状态值照样下降；主机会休眠和唤醒，电脑重启后存档也不会丢。
+
+My Lab 固件同样可以运行。它有自己专属的外壳：一个横向的长方形，三个按钮，没有拨轮，按原生的 160 x 128 分辨率绘制。你在电脑上选一个文件夹，就能当作主机的 SD 卡使用。
+
+<div align="center">
+<img src="assets/screenshots/console.png" alt="Capybara 正在运行 Land 版的转储" width="880">
+</div>
+
+<p align="center"><i>左边是主机，右边是操控它的全部选项。图中的外壳衬着一张主人自选的底纸。</i></p>
+
+### 开始之前需要准备什么
+
+Capybara 不附带任何游戏数据，将来也不会附带。你只需要准备一样东西：**你自己主机的闪存转储**，大小 16 MiB，从主机的存储芯片中读出。
+
+这个转储是加密的，但你不需要再去找别的东西。导入后，Capybara 会自己推算出密钥，大约需要一分钟，进度条会显示进展。密钥一找到，主机就会启动。
+
+<details>
+<summary>好奇的话，这是它的原理</summary>
+
+AES 密钥本身并不是秘密，它以明文形式存放在转储的加载表中。真正缺少的是一个 32 位的芯片专属值，它唯一的作用是在一次加密运算之前掩盖初始化向量。其余部分，包括密钥扩展，都只需计算一次。
+
+于是只剩下四十亿个候选值，每个只需计算两个 AES 分组，再由内核的向量表判断哪个才是正确的：一个指向 RAM 的栈指针，后面跟着三个奇数的中断处理函数地址。随机噪声不可能同时满足这四个条件。在 8 个线程上，每秒大约可以检验两千六百万个候选值。
+
+软件和本仓库中都没有写入任何密钥信息。是你的转储给出了它自己的密钥；用这种方式找到的密钥会和对应的转储存放在一起，所以换用另一个转储和另一个密钥时，不会把它覆盖。
+
+</details>
+
+**为什么要这样设计。** Tamagotchi Paradise 是一款仍在销售的产品，而不是被厂商放弃的老机器。这里的任何内容都不能代替购买，没有真机也无法游玩：你必须实际拥有一台主机，把它拆开，读取它自己的存储。Capybara 还给你的，只是你已经花钱买下的东西，换到一块不靠纽扣电池供电的屏幕上。这是正当使用的底线，即使会让软件更难上手，本项目也会坚守。
+
+没有转储时，程序打开后会提示你导入一个。
+
+### 快速上手
+
+1. 从 [Releases](https://github.com/infinition/capybara/releases) 下载可执行文件，或者自己编译。
+2. 打开 Capybara，载入你的转储。它会被复制到数据文件夹中，即使你移动了原文件也能找到。
+3. 如果转储是加密的，等进度条走完即可，什么都不用做：查找会自动开始，结束后主机自动启动。如果你已经知道自己的密钥，粘贴到输入框里就能跳过等待。
+4. 开始游戏。下次打开时，主机会自动继续上一次的游戏，就像重新打开一台真机。
+
+其余内容请看程序内置的 **帮助** 标签页，提供中文、英文和法文。
+
+### 功能介绍
+
+**游玩。** A 或左方向键，B 或空格键，C 或右方向键；上、下方向键转动拨轮。按住的键可以组合使用，复活角色就要这样操作。每个按键和每个鼠标按钮都可以重新绑定，设置会被记住。
+
+游戏模式会去掉窗口边框，只留下主机本身浮在桌面上，并按外壳形状裁切。它可以拖到任意位置，可以置顶在其他窗口之上；在主机上点右键，不用回到面板就能打开所有功能。
+
+<div align="center">
+<img src="assets/screenshots/game-mode.png" alt="游戏模式：主机单独浮在桌面上" width="360">
+</div>
+
+> **如果主机周围出现黑色方块。** 要把外壳从桌面上“抠”出来，需要逐像素透明，而在 Windows 上，这由显卡驱动决定，不由程序决定。有些显卡根本不提供带透明通道的绘制表面，应用程序怎么请求都无法改变。所以同一个程序，在一台电脑上能正常抠出外壳，换一台就可能被黑色方块包住。
+>
+> 如果你的电脑属于这种情况，请打开 **外观**，勾选 **按外壳形状裁切窗口**。这样 Windows 会直接裁切窗口，完全不经过显卡，在所有电脑上都能正常使用。
+>
+> 这是变通办法，而非真正修复，效果上也看得出来：裁切是逐像素“全有或全无”的，所以轮廓会变得锐利、略带锯齿，不再柔和过渡。这就是全部代价，而且只有需要的电脑才会受影响。
+>
+> macOS 的透明合成很可靠，不需要以上任何设置。Linux 上则取决于你的窗口合成器；如果没有合成器，请在同一面板中关闭透明背景，窗口就会变成普通的不透明窗口。
+
+**存档。** 一个存档位就是一局游戏：角色、年龄、状态值和日记。每个转储都有自己的存档位。开始新游戏时会先让你输入名称，当前游戏会原样保留在磁盘上。存档位可以在确认后连同它的恢复点一起删除。
+
+**恢复点。** 和存档不是一回事。恢复点会冻结整台机器，包括内核和外设，可以精确回退到某一秒。每分钟自动创建一个，保留十二小时。恢复点可以导出和导入为文件。
+
+<div align="center">
+<img src="assets/screenshots/recovery-points.png" alt="右键菜单按时间列出恢复点" width="560">
+</div>
+
+<p align="center"><i>在主机上点右键，选一个时间。十二小时的游戏进度，精确到每一分钟。</i></p>
+
+**外观。** 外壳可以使用你自己的图片：背景、窗口底纸、顶盖，以及用来替换主机轮廓的裁切遮罩。颜色、不透明度、印刷标题、立体感、阴影、图层旋转、屏幕大小、按钮大小和间距都可以调整，而且按主机分别设置。没有任何全局设置：每台主机都保留自己的外观。
+
+<div align="center">
+<img src="assets/screenshots/appearance-paper.png" alt="外观标签页，用一张照片作为窗口底纸" width="880">
+</div>
+
+<p align="center"><i>拖动每个滑块时，外壳上都会实时显示效果。截图中是一张衬在透明窗口下面的照片。</i></p>
+
+同一个标签页里还有按键设置：哪些键控制哪个按钮，以及直接点击屏幕、而不是去对准小按钮时，鼠标三个按钮分别做什么。
+
+<div align="center">
+<img src="assets/screenshots/appearance-controls.png" alt="外观标签页，按键设置与按钮布局" width="880">
+</div>
+
+**遮罩** 值得单独说一句。它是一张黑白图片，决定底纸的形状：黑色区域显示底纸，白色区域隐藏底纸，图片范围以外也会隐藏。把下面这颗星星作为遮罩载入，底纸就会显示成星形，不管主机本身是什么轮廓。
+
+<div align="center">
+<img src="assets/screenshots/mask-example.png" alt="白底上的一颗黑色星星，用作裁切遮罩" width="150">
+</div>
+
+**串口连接。** 主机通过 460800 波特的 UART 通信，真机正是通过这个端口接收道具或与另一台机器联机。串口控制器已经完成建模，并接好了与电脑之间的双向桥接。
+
+在 macOS 和 Linux 上，选择 **UART → 创建虚拟 UART**，然后点 **复制路径**。外部工具打开这个设备路径，Capybara 占用另一端。这个端点传输原始二进制数据，支持客户端断开后重连；在你断开桥接或退出 Capybara 之前它会一直存在。客户端请设置为 460800 波特、8 位数据位、无校验、1 位停止位。主机的 UART 协议和 Paramix Studio 都不需要做任何修改。
+
+这个端点是一个伪终端（PTY），适合 Python、命令行客户端，以及可以直接指定设备路径的本地工具。**macOS 上的 Chrome 不会在 Web Serial 设备选择框里列出普通的 PTY。** 像 Paramix Studio 这样未经修改的浏览器工具，需要在系统中注册过的虚拟串口驱动，或者一个实体串口转接器，选择框里才能看到端口。创建 PTY 并不会安装这类驱动。
+
+原有的电脑端口桥接依然可用：用 com0com 这类配对工具创建两个 COM 端口，Capybara 打开其中一个，外部工具打开另一个。两个程序不能同时打开同一端。
+
+<div align="center">
+<img src="assets/screenshots/uart-connecting.png" alt="主机正在通过串口建立连接" width="300">
+&nbsp;&nbsp;
+<img src="assets/screenshots/uart-item-received.png" alt="主机解锁了通过串口收到的道具" width="380">
+</div>
+
+<p align="center"><i>主机先请求连接，再解锁收到的道具。这棵猴面包树是从电脑上发送过去的。</i></p>
+
+**浏览器查看。** 本地服务器会发布屏幕画面并接收操作，因此可以在同一网络下的手机上观看或游玩。
+
+**仅显示屏幕。** 点击面板里的“仅显示屏幕”按钮，或勾选游戏右键菜单中的同名选项，就会隐藏外壳，只在一个方形窗口中显示液晶屏。键盘操作依然有效；拖动可以移动窗口，右键可以切换回外壳。这个选择会被记住。
+
+**截图与录制。** “主机”标签页和游戏右键菜单中提供“截图 PNG”“录制 MP4”“录制 GIF”和“停止录制”。截取的内容只有液晶屏，放大四倍，像素边缘保持锐利。PNG 保存按下按钮那一刻的画面。GIF 以 10 fps 录制，没有声音；MP4 以 30 fps 录制，带有模拟出的游戏声音，并遵循静音、音量和音高设置。不会录入麦克风或系统声音。MP4 需要已安装 FFmpeg；即使从访达（Finder）打开程序，也能找到 Homebrew 安装的位置。GIF 和 PNG 不需要外部编码器。点击停止后，录制文件会在后台保存。关闭程序时，正在进行的录制也会自动完成。
+
+### 文件存放位置
+
+所有文件都存放在系统的数据文件夹中，从不放在可执行文件旁边：移动程序后游戏不会丢失，只读文件夹也不会造成问题。
+
+| 系统 | 文件夹 |
+|---|---|
+| Windows | `%APPDATA%\Capybara\data` |
+| macOS | `~/Library/Application Support/Capybara` |
+| Linux | `~/.local/share/capybara` |
+
+其中包含导入的转储、存档、恢复点和串口通信记录。如果还留有旧名称的文件夹，会自动迁移过来，只迁移一次。
+
+### 开发状态
+
+| 模块 | 状态 |
+|---|---|
+| ARMv7-M 内核，Thumb-2 | 运行出厂固件的速度快于实时 |
+| 屏幕，128 x 128 RGB565 | 已完成 |
+| 按钮、拨轮、深度休眠与硬件唤醒 | 已完成 |
+| 实时时钟、日历、成长 | 已完成 |
+| 持久存档与恢复点 | 已完成 |
+| 声音 | 已完成 |
+| 串口，页 `0x4000B000` | UART1 已建模，电脑端桥接为 460800 波特。macOS 和 Linux 可创建虚拟 UART，Windows 可用虚拟 COM 配对工具。 |
+| 版本 | Land、Water、Sky 和 Jade Forest 已测试。White Glacier 和 Orange Tropical 尚未测试，可能还无法运行 |
+| My Lab | 可以在专属的横向外壳中启动和游玩。SD 卡为只读，由本地文件夹提供 |
+
+### 编译
+
+```
+cargo build --release
+```
+
+生成的程序位于 `target/release/capybara`。
+
+如需构建 Apple Silicon 的 macOS 应用包，请运行：
+
+```sh
+sh scripts/package-macos.sh
+```
+
+生成结果为 `target/macos/Capybara.app`，带有图标和本地临时（ad-hoc）签名。这个脚本需要 Rust 工具链、macOS 命令行工具和 Python 3；它不会进行公证（notarize），也不会发布应用。
+
+### 参与开发
+
+`examples/` 中有四十九个探针程序，参数都是 `<dump.bin> <key hex>`。它们是完成逆向工程时用到的工具，由于工作还没有结束，所以保留在仓库中。
+
+- `boot_probe`，通用探针：访问过的区域、执行次数最多的地址、被访问的寄存器以及访问它们的程序计数器。
+- `mmio_releve_probe`，每个硬件寄存器输出一行，方便用 `diff` 对比两次运行。串口就是靠它找到的。
+- `table_scenes_probe`，不执行任何代码，直接提取任意版本的场景表。不同版本的场景编号各不相同，千万不要跨版本照搬。
+- `watch_probe`，在某个地址第 N 次被访问，或某个字第 N 次被修改时停下，并给出真实的调用栈。
+- `veille_probe`，重建休眠状态并重放一次唤醒，不必等待无操作超时。
+
+需要转储的测试会读取两个环境变量，没有设置时会直接跳过：
+
+```
+export SONIX_DEVICE_KEY=0x........
+export SONIX_DUMPS=<存放 .bin 文件的文件夹>
+```
+
+模拟器依赖的一切都是在硬件上实测得到的，而不是凭空假设：引脚定义、真实的内存映射、Sonix 加载表格式、AES 密钥的推导方式，以及通过运行真实代码发现的十六处 ARMv7-M 解码错误。
+
+### 支持作者
+
+如果这个项目对你有帮助：
+
+<a href="https://www.buymeacoffee.com/infinition"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-infinition-yellow" alt="Buy me a coffee"></a>
+
+### 法律声明
+
+Capybara 是一项以互操作为目的的独立逆向工程成果，与 Bandai 没有任何关联，也未获得其认可或授权。Tamagotchi 和 Tamagotchi Paradise 是 Bandai 的商标。本仓库及发布的可执行文件中不包含任何来自主机的固件、ROM、密钥、图像或声音素材。程序所需的一切，都从你自己拥有的设备中读取。
+
+本项目以 GNU General Public License v3.0 许可证发布，详见 [LICENSE](LICENSE)。
 
 ---
 

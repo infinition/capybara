@@ -54,12 +54,19 @@ impl GuiWidgets {
                     );
                 });
 
-                ui.label(format!("Magic / Header: {}", inspector.header_magic));
                 ui.label(format!(
-                    "ARC2 Container: {} tables ({} KB / {} octets)",
+                    "{} {}",
+                    i18n.choisir("Magic / Header:", "Magic / Header:"),
+                    inspector.header_magic
+                ));
+                ui.label(format!(
+                    "{} {} {} ({} KB / {} {})",
+                    i18n.choisir("ARC2 Container:", "ARC2 Container:"),
                     inspector.arc2_assets_count,
+                    i18n.choisir("tables", "tables"),
                     inspector.arc2_total_bytes / 1024,
-                    inspector.arc2_total_bytes
+                    inspector.arc2_total_bytes,
+                    i18n.choisir("octets", "octets")
                 ));
                 ui.label(i18n.t("hw_uart_status"));
 
@@ -76,16 +83,16 @@ impl GuiWidgets {
                     for section in &inspector.sections {
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(&section.name).strong());
+                                ui.label(RichText::new(i18n.choisir(&section.name, &section.name)).strong());
                                 ui.label(format!(
                                     "0x{:06X} - 0x{:06X} ({} KB)",
                                     section.offset_start,
                                     section.offset_end,
                                     section.size_bytes / 1024
                                 ));
-                                ui.colored_label(Color32::GREEN, &section.status);
+                                ui.colored_label(Color32::GREEN, i18n.choisir(&section.status, &section.status));
                             });
-                            ui.label(RichText::new(&section.description).small());
+                            ui.label(RichText::new(i18n.choisir(&section.description, &section.description)).small());
                         });
                     }
                 });
