@@ -72,6 +72,23 @@ impl PointDeReprise {
             format!("{} h {:02} ago", heures, reste)
         }
     }
+
+    pub fn age_lisible_zh(&self) -> String {
+        let minutes = self.age().num_minutes().max(0);
+        if minutes < 1 {
+            return "刚刚".to_string();
+        }
+        if minutes < 60 {
+            return format!("{} 分钟前", minutes);
+        }
+        let heures = minutes / 60;
+        let reste = minutes % 60;
+        if reste == 0 {
+            format!("{} 小时前", heures)
+        } else {
+            format!("{} 小时 {:02} 分钟前", heures, reste)
+        }
+    }
 }
 
 /// Journal des points de reprise d'une console.

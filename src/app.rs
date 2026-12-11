@@ -387,6 +387,8 @@ impl TamagotchiApp {
 
     pub fn new_for_machine(cc: &eframe::CreationContext<'_>, machine_profile: Option<String>) -> Self {
         let audio = AudioEngine::new();
+        // Avant tout dessin : sans police CJK, le chinois sortirait en carres.
+        crate::i18n::installer_police_cjk(&cc.egui_ctx);
         let i18n = I18n::default();
         let message_initial = i18n
             .choisir(
@@ -680,11 +682,7 @@ impl TamagotchiApp {
         self.fond_transparent = partie.fond_transparent;
         self.couleur_cle_active = partie.couleur_cle_active;
         self.couleur_cle = partie.couleur_cle;
-        self.i18n.set_language(if partie.langue == "en" {
-            Language::En
-        } else {
-            Language::Fr
-        });
+        self.i18n.set_language(Language::depuis_code(&partie.langue));
 
         let saved_mode = match partie.mode.as_str() {
             "jeu" => Mode::Jeu,
@@ -2317,10 +2315,10 @@ impl TamagotchiApp {
                         {
                             a_restaurer = Some(indice);
                         }
-                        let age = if self.i18n.language() == Language::En {
-                            point.age_lisible_en()
-                        } else {
-                            point.age_lisible()
+                        let age = match self.i18n.language() {
+                            Language::En => point.age_lisible_en(),
+                            Language::Zh => point.age_lisible_zh(),
+                            Language::Fr => point.age_lisible(),
                         };
                         ui.label(egui::RichText::new(age).small());
                         ui.label(
@@ -2404,7 +2402,7 @@ impl TamagotchiApp {
     fn dessiner_langue(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(self.i18n.choisir("Langue :", "Language:"));
-            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN")] {
+            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
                 if ui
                     .selectable_label(self.i18n.language() == langue, nom)
                     .clicked()
@@ -3202,10 +3200,10 @@ impl TamagotchiApp {
                                 let etiquette = format!(
                                     "{}   {}",
                                     point.quand.format("%H:%M"),
-                                    if self.i18n.language() == Language::En {
-                                        point.age_lisible_en()
-                                    } else {
-                                        point.age_lisible()
+                                    match self.i18n.language() {
+                                        Language::En => point.age_lisible_en(),
+                                        Language::Zh => point.age_lisible_zh(),
+                                        Language::Fr => point.age_lisible(),
                                     }
                                 );
                                 if ui.button(etiquette).clicked() {
@@ -3253,7 +3251,7 @@ impl TamagotchiApp {
 
                         ui.horizontal(|ui| {
                             ui.label(self.i18n.choisir("Langue :", "Language:"));
-                            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN")] {
+                            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
                                 if ui.selectable_label(self.i18n.language() == langue, nom).clicked() {
                                     langue_voulue = Some(langue);
                                     ui.close_menu();
