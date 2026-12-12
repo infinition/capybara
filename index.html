@@ -575,7 +575,10 @@ footer p{max-width:78ch;margin:0 0 12px}
   });
   var voulue = null;
   try { voulue = localStorage.getItem('capybara.langue'); } catch (e) { voulue = null; }
-  if (!voulue) { voulue = /^fr/i.test(navigator.language || '') ? 'fr' : 'en'; }
+  if (!voulue) {
+    var navLang = navigator.language || '';
+    voulue = /^fr/i.test(navLang) ? 'fr' : /^zh/i.test(navLang) ? 'zh' : 'en';
+  }
   if (voulue === 'fr' || voulue === 'zh') { traduire(voulue); }
 
   /* Un peu de vie dans l'ecran dessine : une planete qui tourne, comme

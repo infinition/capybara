@@ -516,7 +516,7 @@ impl TamagotchiApp {
         self.status_msg.as_deref().unwrap_or_else(|| {
             self.i18n.choisir(
                 "Capybara est pret, emulation materielle Paradise.",
-                "Capybara est pret, emulation materielle Paradise.",
+                "Capybara is ready, Paradise hardware emulation.",
             )
         })
     }
