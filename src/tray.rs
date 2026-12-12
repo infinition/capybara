@@ -16,6 +16,9 @@ pub enum ActionTray {
 pub struct Tray {
     _icone: TrayIcon,
     action: Arc<AtomicU8>,
+    afficher: MenuItem,
+    reduire: MenuItem,
+    quitter: MenuItem,
 }
 
 impl Tray {
@@ -27,8 +30,6 @@ impl Tray {
         let icone = Icon::from_rgba(image.into_raw(), largeur, hauteur)
             .map_err(|e| e.to_string())?;
 
-        // Le menu est bati une fois pour toutes : la bibliotheque ne permet pas
-        // de le reetiqueter, il prend donc la langue du demarrage.
         let menu = Menu::new();
         let afficher = MenuItem::new(i18n.choisir("Afficher", "Show"), true, None);
         let reduire = MenuItem::new(i18n.choisir("Reduire", "Minimise"), true, None);
@@ -71,7 +72,16 @@ impl Tray {
         Ok(Self {
             _icone: icone,
             action,
+            afficher,
+            reduire,
+            quitter,
         })
+    }
+
+    pub fn changer_langue(&self, i18n: &crate::i18n::I18n) {
+        self.afficher.set_text(i18n.choisir("Afficher", "Show"));
+        self.reduire.set_text(i18n.choisir("Reduire", "Minimise"));
+        self.quitter.set_text(i18n.choisir("Quitter", "Quit"));
     }
 
     pub fn action(&self) -> Option<ActionTray> {

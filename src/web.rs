@@ -137,7 +137,7 @@ pre{max-height:300px;overflow:auto;background:#0b0e14;border:1px solid #252c3b;b
 </style></head><body>
 <header><div class="logo"></div><div><h1>Capybara</h1><div class="sub" id="edition">Paradise</div></div><div class="spacer"></div>
 <div class="tabs"><button class="actif" data-page="console" data-t="console">Console</button><button data-page="reglages" data-t="settings">Réglages</button></div>
-<div class="langues"><button class="actif" data-lang="fr">FR</button><button data-lang="en">EN</button></div></header>
+<div class="langues"><button class="actif" data-lang="fr">FR</button><button data-lang="en">EN</button><button data-lang="zh" lang="zh-CN">中文</button></div></header>
 <main><section id="console" class="page actif"><div class="jeu">
 <div class="console-zone"><div class="tama"><div class="calotte"></div><div class="motif"></div><div class="titre" id="titre">CAPYBARA</div>
 <div class="vitre"><canvas id="ecran" width="128" height="128"></canvas></div>
@@ -157,10 +157,24 @@ pre{max-height:300px;overflow:auto;background:#0b0e14;border:1px solid #252c3b;b
 <div class="carte large"><h2 data-t="diagnostic">Diagnostic</h2><pre id="diag">chargement...</pre></div>
 </div></section></main>
 <script>
-const traductions={fr:{console:'Console',settings:'Réglages',remote:'Télécommande',up:'A · Monter',validate:'B · Valider',back:'C · Retour',wheel:'Molette · Appui',undo:'Annuler 2 secondes',longwheel:'Appui long molette',longb:'Appui long B',help:'Clavier : A ou flèche gauche, B ou espace, C ou flèche droite, Entrée pour la molette, flèches haut et bas pour la tourner.',gameplay:'Jeu',time:'Vitesse du temps',pause:'Pause',realtime:'Temps réel',save:'Sauvegarde',audio:'Son',enabled:'Actif',volume:'Volume',advanced:'Outils avancés',firmware:'Firmware',load:'Charger',snapshot:'Instantané',export:'Exporter',restore:'Restaurer',diagnostic:'Diagnostic',connected:'Connecté au serveur local',unreachable:'Émulateur injoignable'},en:{console:'Console',settings:'Settings',remote:'Remote control',up:'A · Up',validate:'B · Select',back:'C · Back',wheel:'Wheel · Press',undo:'Undo 2 seconds',longwheel:'Long wheel press',longb:'Long B press',help:'Keyboard: A or Left, B or Space, C or Right, Enter presses the wheel, Up and Down rotate it.',gameplay:'Game',time:'Time speed',pause:'Pause',realtime:'Real time',save:'Save',audio:'Audio',enabled:'Enabled',volume:'Volume',advanced:'Advanced tools',firmware:'Firmware',load:'Load',snapshot:'Snapshot',export:'Export',restore:'Restore',diagnostic:'Diagnostic',connected:'Connected to local server',unreachable:'Emulator unreachable'}};
+const traductions={fr:{console:'Console',settings:'Réglages',remote:'Télécommande',up:'A · Monter',validate:'B · Valider',back:'C · Retour',wheel:'Molette · Appui',undo:'Annuler 2 secondes',longwheel:'Appui long molette',longb:'Appui long B',help:'Clavier : A ou flèche gauche, B ou espace, C ou flèche droite, Entrée pour la molette, flèches haut et bas pour la tourner.',gameplay:'Jeu',time:'Vitesse du temps',pause:'Pause',realtime:'Temps réel',save:'Sauvegarde',audio:'Son',enabled:'Actif',volume:'Volume',advanced:'Outils avancés',firmware:'Firmware',load:'Charger',snapshot:'Instantané',export:'Exporter',restore:'Restaurer',diagnostic:'Diagnostic',connected:'Connecté au serveur local',unreachable:'Émulateur injoignable'},en:{console:'Console',settings:'Settings',remote:'Remote control',up:'A · Up',validate:'B · Select',back:'C · Back',wheel:'Wheel · Press',undo:'Undo 2 seconds',longwheel:'Long wheel press',longb:'Long B press',help:'Keyboard: A or Left, B or Space, C or Right, Enter presses the wheel, Up and Down rotate it.',gameplay:'Game',time:'Time speed',pause:'Pause',realtime:'Real time',save:'Save',audio:'Audio',enabled:'Enabled',volume:'Volume',advanced:'Advanced tools',firmware:'Firmware',load:'Load',snapshot:'Snapshot',export:'Export',restore:'Restore',diagnostic:'Diagnostic',connected:'Connected to local server',unreachable:'Emulator unreachable'},
+zh:{
+ console:'主机',settings:'设置',remote:'遥控',up:'A · 向上',validate:'B · 确认',back:'C · 返回',wheel:'拨轮 · 按下',
+ undo:'回退 2 秒',longwheel:'长按拨轮',longb:'长按 B',
+ help:'键盘：A 或左方向键，B 或空格键，C 或右方向键。回车键按下拨轮，上、下方向键转动拨轮。',
+ gameplay:'游戏',time:'时间速度',pause:'暂停',realtime:'实时',save:'存档',audio:'声音',enabled:'启用',volume:'音量',
+ advanced:'高级工具',firmware:'固件',load:'载入',snapshot:'快照',export:'导出',restore:'恢复',diagnostic:'诊断',
+ connected:'已连接到本地服务器',unreachable:'无法连接到模拟器'
+}};
 let langue='fr', image;
 const ctx=document.getElementById('ecran').getContext('2d');
-function traduire(){document.documentElement.lang=langue;document.querySelectorAll('[data-t]').forEach(n=>n.textContent=traductions[langue][n.dataset.t]);document.querySelectorAll('[data-lang]').forEach(b=>b.classList.toggle('actif',b.dataset.lang===langue))}
+function traduire(){
+ document.documentElement.lang=langue==='zh'?'zh-CN':langue;
+ document.querySelectorAll('[data-t]').forEach(n=>n.textContent=traductions[langue][n.dataset.t]);
+ document.querySelectorAll('[data-lang]').forEach(b=>b.classList.toggle('actif',b.dataset.lang===langue));
+ document.getElementById('chemin').placeholder=langue==='zh'?'C:\\路径\\firmware.bin':'C:\\chemin\\firmware.bin';
+ document.getElementById('etat').placeholder=langue==='zh'?'C:\\路径\\partie.tamastate':'C:\\chemin\\partie.tamastate';
+}
 document.querySelectorAll('[data-lang]').forEach(b=>b.onclick=()=>{langue=b.dataset.lang;traduire()});
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('actif',x===b));document.querySelectorAll('.page').forEach(x=>x.classList.toggle('actif',x.id===b.dataset.page))});
 function cmd(n,action){fetch('/bouton?nom='+n+(action?'&action='+action:''))}

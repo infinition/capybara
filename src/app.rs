@@ -63,7 +63,7 @@ fn cadrage_reglable(
     change |= ui
         .add(
             egui::Slider::new(&mut cadrage.zoom, 0.1..=4.0)
-                .text(format!("zoom {}", quoi))
+                .text(i18n.choisir("zoom {layer}", "zoom {layer}").replace("{layer}", quoi))
                 .fixed_decimals(3)
                 .step_by(0.001),
         )
@@ -87,12 +87,13 @@ fn cadrage_reglable(
     change |= ui
         .add(
             egui::Slider::new(&mut cadrage.rotation, -180.0..=180.0)
-                .text("rotation")
+                .text(i18n.choisir("rotation", "rotation"))
                 .fixed_decimals(2)
                 .step_by(0.1),
         )
         .changed();
-    if ui.button(format!("{} {}", i18n.choisir("Recentrer le", "Center"), quoi)).clicked() {
+    let centrer = i18n.choisir("Recentrer le {layer}", "Center {layer}").replace("{layer}", quoi);
+    if ui.button(centrer).clicked() {
         *cadrage = Default::default();
         change = true;
     }
@@ -387,13 +388,9 @@ impl TamagotchiApp {
 
     pub fn new_for_machine(cc: &eframe::CreationContext<'_>, machine_profile: Option<String>) -> Self {
         let audio = AudioEngine::new();
+        // Avant tout dessin : sans police CJK, le chinois sortirait en carres.
+        crate::i18n::installer_police_cjk(&cc.egui_ctx);
         let i18n = I18n::default();
-        let message_initial = i18n
-            .choisir(
-                "Capybara est pret, emulation materielle Paradise.",
-                "Capybara is ready, Paradise hardware emulation.",
-            )
-            .to_string();
         let machine = Machine::new();
 
         // Le serveur local reste eteint au demarrage. Il coute une copie de la
@@ -430,7 +427,7 @@ impl TamagotchiApp {
             hex_base_addr: 0x6001_1000,
             last_frame_time: std::time::Instant::now(),
             load_path_input: String::new(),
-            status_msg: Some(message_initial),
+            status_msg: None,
             flash_inspector: FlashInspector::new(),
             active_modal: ActiveModal::None,
             disasm_view_addr: 0x6001_1000,
@@ -508,14 +505,30 @@ impl TamagotchiApp {
         // rallume : le dump et l'emplacement du dernier lancement sont rouverts
         // sans rien demander.
         app.reprendre_la_derniere_partie();
-        // L'icone de la zone de notification vient apres : son menu ne se
-        // reetiquette pas, il lui faut la langue une fois relue.
+        // Le menu prend la langue relue dans les preferences.
         app.tray = crate::tray::Tray::new(&cc.egui_ctx, &app.i18n).ok();
         app
     }
 }
 
 impl TamagotchiApp {
+    fn message_etat(&self) -> &str {
+        self.status_msg.as_deref().unwrap_or_else(|| {
+            self.i18n.choisir(
+                "Capybara est pret, emulation materielle Paradise.",
+                "Capybara est pret, emulation materielle Paradise.",
+            )
+        })
+    }
+
+    fn changer_langue(&mut self, langue: Language) {
+        self.i18n.set_language(langue);
+        if let Some(tray) = &self.tray {
+            tray.changer_langue(&self.i18n);
+        }
+        self.retenir_la_partie();
+    }
+
     /// Charge un dump de flash et rend compte de ce qui s'est reellement passe.
     /// Relit la liste des emplacements de sauvegarde du dump charge.
     fn rafraichir_emplacements(&mut self) {
@@ -680,11 +693,7 @@ impl TamagotchiApp {
         self.fond_transparent = partie.fond_transparent;
         self.couleur_cle_active = partie.couleur_cle_active;
         self.couleur_cle = partie.couleur_cle;
-        self.i18n.set_language(if partie.langue == "en" {
-            Language::En
-        } else {
-            Language::Fr
-        });
+        self.i18n.set_language(Language::depuis_code(&partie.langue));
 
         let saved_mode = match partie.mode.as_str() {
             "jeu" => Mode::Jeu,
@@ -972,7 +981,7 @@ impl TamagotchiApp {
     fn restaurer_fichier(&mut self, chemin: &std::path::Path) -> String {
         let etat = match crate::emulator::etat::Instantane::lire(chemin) {
             Ok(e) => e,
-            Err(e) => return format!("Lecture impossible : {}", e),
+            Err(e) => return format!("{} {}", self.i18n.choisir("Lecture impossible :", "Lecture impossible :"), e),
         };
         if !etat.firmware.is_empty() && etat.firmware != self.load_path_input {
             self.load_firmware(std::path::PathBuf::from(etat.firmware.clone()));
@@ -988,7 +997,12 @@ impl TamagotchiApp {
         // Le compteur de pas vient de sauter : repartir de la remet le debit
         // d'accord avec la realite au lieu d'afficher un chiffre absurde.
         self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
-        format!("Etat restaure, {} pas executes.", etat.cycles)
+        format!(
+            "{} {} {}",
+            self.i18n.choisir("Etat restaure,", "Etat restaure,"),
+            etat.cycles,
+            self.i18n.choisir("pas executes.", "pas executes.")
+        )
     }
 
     /// Publie l'image et le diagnostic pour le serveur local.
@@ -1202,7 +1216,7 @@ impl TamagotchiApp {
         if path.extension().is_none() { path.set_extension("png"); }
         match crate::capture::screenshot_png(&path, &frame, 4) {
             Ok(()) => self.capture_result(format!("{} {}", self.i18n.choisir("Capture enregistree :", "Screenshot saved:"), path.display())),
-            Err(error) => self.capture_result(format!("Screenshot: {error}")),
+            Err(error) => self.capture_result(format!("{} {error}", self.i18n.choisir("Screenshot:", "Screenshot:"))),
         }
     }
 
@@ -1215,7 +1229,7 @@ impl TamagotchiApp {
         if path.extension().is_none() { path.set_extension(extension); }
         match self.capture_frame().and_then(|frame| crate::capture::Recorder::start(path, format, frame)) {
             Ok(recorder) => self.recorder = Some(recorder),
-            Err(error) => self.capture_result(format!("Recording: {error}")),
+            Err(error) => self.capture_result(format!("{} {error}", self.i18n.choisir("Recording:", "Recording:"))),
         }
     }
 
@@ -1254,7 +1268,7 @@ impl TamagotchiApp {
             self.recorder = None;
             self.capture_result(match result {
                 Ok(()) => format!("{} {}", self.i18n.choisir("Video enregistree :", "Recording saved:"), path.display()),
-                Err(error) => format!("Recording: {error}"),
+                Err(error) => format!("{} {error}", self.i18n.choisir("Recording:", "Recording:")),
             });
         }
     }
@@ -1287,7 +1301,12 @@ impl TamagotchiApp {
             }
         }
         if let Some(notice) = &self.sd_notice {
-            ui.label(notice);
+            if self.i18n.language() == Language::Zh {
+                let titre = self.i18n.choisir("Impossible de monter le dossier SD :", "Could not mount the SD folder:");
+                ui.label(format!("{titre} {notice}"));
+            } else {
+                ui.label(notice);
+            }
         }
     }
 
@@ -2262,7 +2281,12 @@ impl TamagotchiApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(self.i18n.choisir("Points de reprise", "Recovery points")).strong());
             ui.label(
-                egui::RichText::new(format!("{} points", self.reprises.points().len())).small(),
+                egui::RichText::new(format!(
+                    "{} {}",
+                    self.reprises.points().len(),
+                    self.i18n.choisir("points", "points")
+                ))
+                .small(),
             );
         });
         if !self.reprises.actif() {
@@ -2317,10 +2341,10 @@ impl TamagotchiApp {
                         {
                             a_restaurer = Some(indice);
                         }
-                        let age = if self.i18n.language() == Language::En {
-                            point.age_lisible_en()
-                        } else {
-                            point.age_lisible()
+                        let age = match self.i18n.language() {
+                            Language::En => point.age_lisible_en(),
+                            Language::Zh => point.age_lisible_zh(),
+                            Language::Fr => point.age_lisible(),
                         };
                         ui.label(egui::RichText::new(age).small());
                         ui.label(
@@ -2364,7 +2388,7 @@ impl TamagotchiApp {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.i18n.choisir("aucune", "none").to_string());
         let mut voulue = None;
-        ui.menu_button(format!("Console : {}", courant), |ui| {
+        ui.menu_button(format!("{} {}", self.i18n.choisir("Console :", "Console :"), courant), |ui| {
             if connus.is_empty() {
                 ui.label(egui::RichText::new(self.i18n.choisir(
                     "Aucun dump dans le dossier de donnees.",
@@ -2404,13 +2428,12 @@ impl TamagotchiApp {
     fn dessiner_langue(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(self.i18n.choisir("Langue :", "Language:"));
-            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN")] {
+            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
                 if ui
                     .selectable_label(self.i18n.language() == langue, nom)
                     .clicked()
                 {
-                    self.i18n.set_language(langue);
-                    self.retenir_la_partie();
+                    self.changer_langue(langue);
                 }
             }
         });
@@ -2437,7 +2460,9 @@ impl TamagotchiApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(available.max(dialog_size)));
         }
         let mut open = !ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        egui::Window::new("Machines").open(&mut open).collapsible(false).show(ctx, |ui| {
+        egui::Window::new(self.i18n.choisir("Machines", "Machines"))
+            .id(egui::Id::new("Machines"))
+            .open(&mut open).collapsible(false).show(ctx, |ui| {
             ui.label(self.machine_profile.as_deref().unwrap_or(self.i18n.choisir("Principale", "Main")));
             ui.label(self.i18n.choisir("Nom : lettres minuscules, chiffres ou tirets", "Name: lowercase letters, digits or hyphens"));
             ui.text_edit_singleline(&mut self.machine_name_input);
@@ -2576,7 +2601,7 @@ impl TamagotchiApp {
             ui.add_space(20.0);
 
             ui.group(|ui| {
-                ui.label(egui::RichText::new("Console").strong());
+                ui.label(egui::RichText::new(self.i18n.choisir("Console", "Console")).strong());
                 // Les dumps deja connus, un bouton chacun : changer d'edition
                 // ne doit pas demander de retrouver un fichier.
                 let connus = crate::emulator::sauvegarde::firmwares_connus();
@@ -2705,14 +2730,12 @@ impl TamagotchiApp {
                 }
             });
 
-            if let Some(msg) = &self.status_msg {
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new(msg)
-                        .small()
-                        .color(egui::Color32::from_rgb(220, 200, 90)),
-                );
-            }
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new(self.message_etat())
+                    .small()
+                    .color(egui::Color32::from_rgb(220, 200, 90)),
+            );
         });
     }
 
@@ -3202,10 +3225,10 @@ impl TamagotchiApp {
                                 let etiquette = format!(
                                     "{}   {}",
                                     point.quand.format("%H:%M"),
-                                    if self.i18n.language() == Language::En {
-                                        point.age_lisible_en()
-                                    } else {
-                                        point.age_lisible()
+                                    match self.i18n.language() {
+                                        Language::En => point.age_lisible_en(),
+                                        Language::Zh => point.age_lisible_zh(),
+                                        Language::Fr => point.age_lisible(),
                                     }
                                 );
                                 if ui.button(etiquette).clicked() {
@@ -3238,7 +3261,7 @@ impl TamagotchiApp {
                                     zoom_voulu = Some((self.zoom_jeu * 1.25).min(3.0));
                                     ui.close_menu();
                                 }
-                                if ui.button(self.i18n.choisir("Reduire de 25 %", "Decrease by 25%" )).clicked() {
+                                if ui.button(self.i18n.choisir("Reduire de 25 %", "Decrease by 25%")).clicked() {
                                     zoom_voulu = Some((self.zoom_jeu / 1.25).max(0.5));
                                     ui.close_menu();
                                 }
@@ -3253,7 +3276,7 @@ impl TamagotchiApp {
 
                         ui.horizontal(|ui| {
                             ui.label(self.i18n.choisir("Langue :", "Language:"));
-                            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN")] {
+                            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
                                 if ui.selectable_label(self.i18n.language() == langue, nom).clicked() {
                                     langue_voulue = Some(langue);
                                     ui.close_menu();
@@ -3350,8 +3373,7 @@ impl TamagotchiApp {
                     self.load_firmware(chemin);
                 }
                 if let Some(langue) = langue_voulue {
-                    self.i18n.set_language(langue);
-                    self.retenir_la_partie();
+                    self.changer_langue(langue);
                 }
                 if deconnecter_uart {
                     self.uart_bridge.disconnect();
@@ -3856,7 +3878,7 @@ impl eframe::App for TamagotchiApp {
                     // etroit, au lieu de deborder hors de la vue.
                     ui.horizontal_wrapped(|ui| {
                         for (onglet, nom) in [
-                            (Onglet::Console, "Console"),
+                            (Onglet::Console, self.i18n.choisir("Console", "Console")),
                             (Onglet::Uart, "UART"),
                             (Onglet::Sauvegardes, self.i18n.choisir("Sauvegardes", "Saves")),
                             (Onglet::Inspection, self.i18n.choisir("Avance", "Advanced")),
@@ -4028,9 +4050,7 @@ impl eframe::App for TamagotchiApp {
                         });
                         ui.add_space(4.0);
                         self.dessiner_la_cle(ui);
-                        if let Some(msg) = &self.status_msg {
-                            ui.label(egui::RichText::new(msg).small().color(egui::Color32::from_rgb(255, 230, 80)));
-                        }
+                        ui.label(egui::RichText::new(self.message_etat()).small().color(egui::Color32::from_rgb(255, 230, 80)));
                     });
 
                     } // fin du chargement du dump, onglet Console
@@ -4356,7 +4376,7 @@ impl eframe::App for TamagotchiApp {
                         }
                         let rapport = self.diagnostic();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Diagnostic").strong());
+                            ui.label(egui::RichText::new(self.i18n.choisir("Diagnostic", "Diagnostic")).strong());
                             if ui.button(self.i18n.choisir("Copier", "Copy")).clicked() {
                                 ui.output_mut(|o| o.copied_text = rapport.clone());
                                 self.status_msg = Some(
