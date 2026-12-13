@@ -158,7 +158,11 @@ impl Cpu {
             let taken = Thumb16::eval_condition(cond, &self.regs);
             self.advance_itstate();
             if !taken {
-                self.cycles += 1;
+                // L'instruction sautee occupe quand meme son cycle, et les
+                // peripheriques doivent le voir passer : l'emulation est reglee
+                // sur le compteur du coeur, et tout cycle qu'ils ne voient pas
+                // retarde d'autant l'horloge de la console.
+                self.finish_execution(1, periph);
                 return StepResult::Ok(1);
             }
         }
