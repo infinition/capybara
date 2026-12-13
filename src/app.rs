@@ -1348,8 +1348,10 @@ impl TamagotchiApp {
                     else if ctx.input(|i| i.pointer.button_down(button)) && !response.dragged() { self.maintenir(pin); }
                 }
             }
-            let scroll = ctx.input(|i| i.raw_scroll_delta.y);
-            if scroll != 0.0 { self.tourner_molette(if scroll > 0.0 { 1 } else { -1 }); }
+            let crans = crate::ui::lcd_panel::crans_defilement(ctx, true);
+            if crans != 0 {
+                self.tourner_molette(crans);
+            }
         }
     }
 

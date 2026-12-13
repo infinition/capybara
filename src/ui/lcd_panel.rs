@@ -1063,12 +1063,12 @@ impl LcdPanel {
         // porte et qui est plus large qu'elle.
         commandes.antenne = molette;
 
-        let roulette = ui.input(|i| i.raw_scroll_delta.y);
         let survol = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| coque.contains(p) || antenne.contains(p));
-        if roulette != 0.0 && survol {
-            commandes.molette_tournee += if roulette > 0.0 { 1 } else { -1 };
+        let crans = crans_defilement(ui.ctx(), survol);
+        if crans != 0 {
+            commandes.molette_tournee += crans;
         }
 
         // Une roue vue de cote, dans son logement. Le logement garde la
@@ -1396,10 +1396,127 @@ impl LcdPanel {
     }
 }
 
+/// Convertit les evenements molette / trackpad en crans discrets de l'encodeur.
+///
+/// Une molette crantee (`MouseWheelUnit::Line`/`Page`) declenche un cran par
+/// impulsion. Un trackpad (`MouseWheelUnit::Point`) envoie des dizaines de
+/// micro-deplacements par seconde plus de l'inertie : on cumule jusqu'a un
+/// seuil en points avec un court delai anti-inertie dans le meme sens, afin
+/// de pouvoir s'arreter nettement a chaque niveau de zoom.
+pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
+    if !survol {
+        return 0;
+    }
+    let (lignes, points, maintenant) = ctx.input(|i| {
+        let mut l = 0.0f32;
+        let mut p = 0.0f32;
+        for ev in &i.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                match unit {
+                    egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => l += delta.y,
+                    egui::MouseWheelUnit::Point => p += delta.y,
+                }
+            }
+        }
+        (l, p, i.time)
+    });
+    if lignes == 0.0 && points == 0.0 {
+        return 0;
+    }
+    let id = egui::Id::new("capybara_scroll_molette");
+    ctx.data_mut(|d| {
+        let mut acc = d.get_temp::<AccumulateurMolette>(id).unwrap_or_default();
+        let crans = acc.avancer(lignes, points, maintenant);
+        d.insert_temp(id, acc);
+        crans
+    })
+}
+
+#[derive(Clone, Default)]
+struct AccumulateurMolette {
+    cumul_points: f32,
+    dernier_evenement: Option<f64>,
+    dernier_cran: Option<f64>,
+    dernier_sens: i32,
+}
+
+impl AccumulateurMolette {
+    const SEUIL_POINTS: f32 = 40.0;
+    const DELAI_CRAN_S: f64 = 0.18;
+    const DELAI_PAUSE_S: f64 = 0.22;
+
+    fn avancer(&mut self, lignes: f32, points: f32, maintenant: f64) -> i32 {
+        if lignes != 0.0 {
+            let sens = if lignes > 0.0 { 1 } else { -1 };
+            self.cumul_points = 0.0;
+            self.dernier_evenement = Some(maintenant);
+            self.dernier_cran = Some(maintenant);
+            self.dernier_sens = sens;
+            return sens;
+        }
+        if points == 0.0 {
+            return 0;
+        }
+        if self
+            .dernier_evenement
+            .is_some_and(|t| maintenant - t > Self::DELAI_PAUSE_S)
+        {
+            self.cumul_points = 0.0;
+        }
+        self.dernier_evenement = Some(maintenant);
+
+        let sens = if points > 0.0 { 1 } else { -1 };
+        if self.cumul_points != 0.0 && (self.cumul_points > 0.0) != (points > 0.0) {
+            self.cumul_points = 0.0;
+        }
+
+        let dans_delai = self.dernier_sens == sens
+            && self
+                .dernier_cran
+                .is_some_and(|t| maintenant - t < Self::DELAI_CRAN_S);
+        if dans_delai {
+            return 0;
+        }
+
+        self.cumul_points += points;
+        if self.cumul_points.abs() >= Self::SEUIL_POINTS {
+            self.cumul_points = 0.0;
+            self.dernier_cran = Some(maintenant);
+            self.dernier_sens = sens;
+            return sens;
+        }
+        0
+    }
+}
 
 #[cfg(test)]
 mod aspect_tests {
     use super::*;
+
+    #[test]
+    fn trackpad_cumule_et_filtre_l_inertie_sans_brider_la_molette_souris() {
+        let mut acc = AccumulateurMolette::default();
+        // Molette souris (lignes) : un cran immediat a chaque impulsion.
+        assert_eq!(acc.avancer(1.0, 0.0, 1.0), 1);
+        assert_eq!(acc.avancer(1.0, 0.0, 1.02), 1);
+
+        // Trackpad : des micro-mouvements s'additionnent jusqu'au seuil.
+        let mut acc = AccumulateurMolette::default();
+        assert_eq!(acc.avancer(0.0, 15.0, 1.00), 0);
+        assert_eq!(acc.avancer(0.0, 15.0, 1.02), 0);
+        assert_eq!(acc.avancer(0.0, 15.0, 1.04), 1);
+
+        // L'inertie dans le meme sens pendant le delai ne declenche pas de second cran.
+        assert_eq!(acc.avancer(0.0, 30.0, 1.08), 0);
+        assert_eq!(acc.avancer(0.0, 30.0, 1.15), 0);
+
+        // Un geste volontaire apres le delai declenche le cran suivant.
+        assert_eq!(acc.avancer(0.0, 25.0, 1.25), 0);
+        assert_eq!(acc.avancer(0.0, 20.0, 1.27), 1);
+
+        // Inverser le sens repond sans attendre la fin du delai du sens oppose.
+        assert_eq!(acc.avancer(0.0, -45.0, 1.30), -1);
+    }
 
     #[test]
     fn my_lab_stays_landscape_in_square_and_rectangular_viewports() {
