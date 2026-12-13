@@ -242,8 +242,10 @@ left over from an earlier name is moved there once, automatically.
 | Persistent saves and recovery points | Complete |
 | Sound | Complete |
 | Serial link, page `0x4000B000` | UART1 modelled, host bridge at 460800 baud, needs a virtual COM pairing tool |
-| Editions | Land, Water, Sky and Jade Forest tested. White Glacier and Orange Tropical are untested and may not run yet |
-| My Lab | Boots and plays in its own landscape shell. Its SD card is read-only, served from a local folder |
+| Editions | All Tamagotchi Paradise editions tested (Land, Water, Sky, Jade Forest, White Glacier and Orange Tropical) |
+| My Lab | Tested: boots and plays in its own landscape shell. Its SD card is read-only, served from a local folder |
+
+If you find a bug or unexpected behaviour on any edition, please report it on [GitHub Issues](https://github.com/infinition/capybara/issues).
 
 ### Build
 
@@ -450,8 +452,10 @@ AES 密钥本身并不是秘密，它以明文形式存放在转储的加载表�
 | 持久存档与恢复点 | 已完成 |
 | 声音 | 已完成 |
 | 串口，页 `0x4000B000` | UART1 已建模，电脑端桥接为 460800 波特。macOS 和 Linux 可创建虚拟 UART，Windows 可用虚拟 COM 配对工具。 |
-| 版本 | Land、Water、Sky 和 Jade Forest 已测试。White Glacier 和 Orange Tropical 尚未测试，可能还无法运行 |
-| My Lab | 可以在专属的横向外壳中启动和游玩。SD 卡为只读，由本地文件夹提供 |
+| 版本 | 全部 Tamagotchi Paradise 版本均已测试（Land、Water、Sky、Jade Forest、White Glacier 和 Orange Tropical） |
+| My Lab | 已测试：可在专属横向外壳中启动和游玩。SD 卡为只读，由本地文件夹提供 |
+
+如果你在任何版本上遇到问题或异常，欢迎在 [GitHub Issues](https://github.com/infinition/capybara/issues) 中反馈。
 
 ### 编译
 
@@ -714,8 +718,10 @@ tout seul.
 | Sauvegardes persistantes et points de reprise | Complet |
 | Son | Complet |
 | Lien serie, page `0x4000B000` | UART1 modelise, pont hote a 460800 bauds, demande un logiciel d'appairage de ports |
-| Editions | Land, Water, Sky et Jade Forest eprouvees. White Glacier et Orange Tropical ne sont pas testees et peuvent ne pas fonctionner |
-| My Lab | Demarre et se joue dans sa propre coque paysage. Sa carte SD est en lecture seule, servie depuis un dossier local |
+| Editions | Toutes les editions de Tamagotchi Paradise testees (Land, Water, Sky, Jade Forest, White Glacier et Orange Tropical) |
+| My Lab | Teste : demarre et se joue dans sa propre coque paysage. Sa carte SD est en lecture seule, servie depuis un dossier local |
+
+Si vous rencontrez un bug ou un comportement inattendu sur n'importe quelle edition, signalez-le dans les [issues GitHub](https://github.com/infinition/capybara/issues).
 
 ### Compiler
 

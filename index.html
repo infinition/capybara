@@ -6,6 +6,8 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <meta name="theme-color" content="#0D0F12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="Capybara, a bare-metal emulator for the Sonix SNC73410, compatible with Tamagotchi Paradise and My Lab firmware.">
 <link rel="icon" href="assets/capybara.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/capybara.png">
@@ -313,13 +315,14 @@ footer p{max-width:78ch;margin:0 0 12px}
         <tr><td data-t="state.save">Saves and recovery points</td><td><span class="chip c-done" data-t="chip.ok5">complete</span></td></tr>
         <tr><td data-t="state.sound">Sound</td><td><span class="chip c-done" data-t="chip.partial">complete</span></td></tr>
         <tr><td data-t="state.uart">Serial link</td><td><span class="chip c-done" data-t="chip.partial2">complete</span></td></tr>
-        <tr><td data-t="state.ed">Editions</td><td><span class="chip c-p1" data-t="chip.ed">Land, Water, Sky and Jade Forest tested; White Glacier and Orange Tropical untested</span></td></tr>
-        <tr><td data-t="state.mylab">My Lab</td><td><span class="chip c-p1" data-t="chip.mylab">boots and plays; SD card read-only from a local folder</span></td></tr>
+        <tr><td data-t="state.ed">Editions</td><td><span class="chip c-done" data-t="chip.ed">All editions tested (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical)</span></td></tr>
+        <tr><td data-t="state.mylab">My Lab</td><td><span class="chip c-done" data-t="chip.mylab">tested, boots and plays; SD card read-only from a local folder</span></td></tr>
       </tbody>
     </table>
   </div>
   <div class="note">
     <p data-t="state.note">Behind all of this: the pinout, the real memory map, the Sonix load table format, the AES key derivation, and the sixteen ARMv7-M decoding faults found by running real code. Everything was measured on the hardware, nothing was assumed.</p>
+    <p data-t="state.issues">Found a bug or unexpected behaviour on any edition? Report it on <a href="https://github.com/infinition/capybara/issues">GitHub Issues</a>.</p>
   </div>
 </section>
 
@@ -333,7 +336,7 @@ footer p{max-width:78ch;margin:0 0 12px}
 <footer>
   <p data-t="legal.1">Capybara is an independent work of reverse engineering for interoperability. It is not affiliated with, endorsed by, or connected to Bandai. Tamagotchi and Tamagotchi Paradise are trademarks of Bandai. No firmware, no ROM, no key and no graphic or sound asset from the console is contained in this repository or in the published executables.</p>
   <p data-t="legal.2">Distributed under the GNU General Public License v3.0.</p>
-  <p><a href="https://github.com/infinition/capybara">GitHub</a> · <a href="https://www.buymeacoffee.com/infinition" data-t="legal.coffee">Support this work</a></p>
+  <p><a href="https://github.com/infinition/capybara">GitHub</a> · <a href="https://github.com/infinition/capybara/issues" data-t="legal.issues">Report a bug</a> · <a href="https://www.buymeacoffee.com/infinition" data-t="legal.coffee">Support this work</a></p>
 </footer>
 
 </div>
@@ -454,15 +457,17 @@ footer p{max-width:78ch;margin:0 0 12px}
     "chip.ok5":"complet",
     "chip.partial":"complet",
     "chip.partial2":"complet",
-    "chip.ed":"Land, Water, Sky et Jade Forest éprouvées ; White Glacier et Orange Tropical pas testées",
+    "chip.ed":"Toutes les éditions testées (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical)",
     "state.mylab":"My Lab",
-    "chip.mylab":"démarre et se joue ; carte SD en lecture seule depuis un dossier",
+    "chip.mylab":"testé, démarre et se joue ; carte SD en lecture seule depuis un dossier",
     "state.note":"Derrière tout cela : le brochage, la vraie carte mémoire, le format des load tables Sonix, la dérivation de clé AES, et les seize défauts de décodage ARMv7-M trouvés en faisant tourner du vrai code. Tout a été mesuré sur le matériel, rien n'a été supposé.",
+    "state.issues":"Un bug ou un comportement inattendu sur une édition ? Signalez-le sur <a href=\"https://github.com/infinition/capybara/issues\">GitHub Issues</a>.",
     "src.h2":"Compiler soi-même",
     "src.intro":"Rien n'oblige à faire confiance à un binaire. Le code est ouvert et la compilation tient en une ligne.",
     "src.note":"Le binaire arrive dans <code>target/release/capybara</code>. Les sondes de rétro-ingénierie sont dans <code>examples/</code> et restent dans le dépôt, parce que le travail continue.",
     "legal.1":"Capybara est un travail indépendant de rétro-ingénierie à des fins d'interopérabilité. Il n'est ni affilié, ni approuvé, ni lié à Bandai. Tamagotchi et Tamagotchi Paradise sont des marques de Bandai. Aucun firmware, aucune ROM, aucune clé et aucun élément graphique ou sonore de la console n'est contenu dans ce dépôt ni dans les exécutables publiés.",
     "legal.2":"Distribué sous licence GNU General Public License v3.0.",
+    "legal.issues":"Signaler un bug",
     "legal.coffee":"Soutenir ce travail"
   };
   var zh = {
@@ -538,16 +543,18 @@ footer p{max-width:78ch;margin:0 0 12px}
     "chip.ok5":"已完成",
     "chip.partial":"已完成",
     "chip.partial2":"已完成",
-    "chip.ed":"Land、Water、Sky 和 Jade Forest 已测试。White Glacier 和 Orange Tropical 尚未测试。",
+    "chip.ed":"全部版本均已测试（Land、Water、Sky、Jade Forest、White Glacier、Orange Tropical）",
     "state.mylab":"My Lab",
-    "chip.mylab":"可以启动和游玩。SD 卡由本地文件夹提供，支持只读访问。",
+    "chip.mylab":"已测试，可启动和游玩；SD 卡由本地文件夹提供（只读）",
     "state.note":"引脚定义、内存映射、Sonix 加载表格式和 AES 密钥推导都来自真机实测。运行实际固件时还发现了 16 处 ARMv7-M 解码错误。",
+    "state.issues":"在任何版本上发现问题或异常？欢迎在 <a href=\"https://github.com/infinition/capybara/issues\">GitHub Issues</a> 提交反馈。",
     "code.src":"源码",
     "src.h2":"从源码编译",
     "src.intro":"项目开放源代码，只需一条命令即可编译。",
     "src.note":"编译产物位于 <code>target/release/capybara</code>。逆向工程仍在继续，相关探针程序保留在仓库的 <code>examples/</code> 目录中。",
     "legal.1":"Capybara 是一项以互操作为目的的独立逆向工程成果，与 Bandai 没有任何关联，也未获得其认可或授权。Tamagotchi 和 Tamagotchi Paradise 是 Bandai 的商标。仓库和发布的可执行文件均未包含主机的固件、ROM、密钥、图像或声音素材。",
     "legal.2":"本项目以 GNU General Public License v3.0 许可证发布。",
+    "legal.issues":"反馈问题",
     "legal.coffee":"支持项目"
   };
   var en = {};
