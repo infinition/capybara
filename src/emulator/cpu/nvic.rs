@@ -103,25 +103,42 @@ impl Nvic {
     pub const SYSTICK_EXCEPTION: u32 = 15;
 
     pub fn tick_systick(&mut self, cycles: u32) -> bool {
-        if (self.syst_csr & 1) == 0 {
+        if (self.syst_csr & 1) == 0 || cycles == 0 {
             return false;
         }
 
-        let mut trigger_irq = false;
-        if self.syst_cvr <= cycles {
-            self.syst_cvr = self.syst_rvr;
-            self.syst_csr |= 1 << 16; // COUNTFLAG
-            if (self.syst_csr & 2) != 0 {
-                // TICKINT
-                trigger_irq = true;
-                self.systick_pending = true;
-                self.en_attente = true;
-            }
+        // Le compteur descend d'un par cycle. Seul le passage de 1 a 0 pose
+        // COUNTFLAG et l'exception ; au cycle suivant, le compteur recharge
+        // RVR. Une periode vaut donc RVR + 1 cycles, 96 000 pour la
+        // milliseconde du firmware. Un compteur deja a zero, juste apres une
+        // ecriture de CVR par exemple, recharge sans rien signaler ; avec
+        // RVR a zero, il y reste et ne signale jamais rien.
+        if self.syst_cvr == 0 && self.syst_rvr == 0 {
+            return false;
+        }
+        let jusqu_au_passage = if self.syst_cvr == 0 {
+            self.syst_rvr + 1
         } else {
-            self.syst_cvr -= cycles;
+            self.syst_cvr
+        };
+        if jusqu_au_passage > cycles {
+            self.syst_cvr = jusqu_au_passage - cycles;
+            return false;
         }
 
-        trigger_irq
+        // Les cycles de la tranche qui suivent le passage appartiennent deja
+        // a la periode suivante : les jeter allongerait chaque periode.
+        let periode = self.syst_rvr + 1;
+        let apres = (cycles - jusqu_au_passage) % periode;
+        self.syst_cvr = if apres == 0 { 0 } else { periode - apres };
+        self.syst_csr |= 1 << 16; // COUNTFLAG
+        if (self.syst_csr & 2) != 0 {
+            // TICKINT
+            self.systick_pending = true;
+            self.en_attente = true;
+            return true;
+        }
+        false
     }
 
     pub fn request_irq(&mut self, irq: u32) {
