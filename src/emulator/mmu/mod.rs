@@ -427,6 +427,14 @@ impl MemoryBus {
                 .write_mailbox_u8((addr - map::MAILBOX_BASE) as usize, val),
             0x4000_0000..=0x4FFF_FFFF => {
                 let aligned = addr & !3;
+                // UART1 partage 0x4000_B000 entre RBR (lecture) et THR (ecriture) :
+                // un read-modify-write depilerait un octet recu par effet de bord.
+                if aligned == periph::UART1 {
+                    if addr == periph::UART1 {
+                        self.write_mmio_u32(aligned, val as u32, periph);
+                    }
+                    return;
+                }
                 let mut current = self.read_mmio_u32(aligned, periph);
                 let shift = (addr & 3) * 8;
                 current &= !(0xFF << shift);
@@ -546,6 +554,12 @@ impl MemoryBus {
                 return;
             }
         }
+        if (addr & !3) == periph::UART1 {
+            if addr == periph::UART1 {
+                self.write_mmio_u32(periph::UART1, val as u32, periph);
+            }
+            return;
+        }
         self.write_u8(addr, (val & 0xFF) as u8, periph, nvic);
         self.write_u8(addr + 1, ((val >> 8) & 0xFF) as u8, periph, nvic);
     }
@@ -655,8 +669,21 @@ impl MemoryBus {
                 // chemin, le firmware relit l'ancienne page et son controle de
                 // coherence echoue sur une somme qui ne correspond pas.
                 let octet = self.read_u8(t.mem_addr.wrapping_add(i), p, &nvic);
-                self.flash.write_u8((t.flash_offset + i) as usize, octet);
+                let dest = (t.flash_offset + i) as usize;
+                // Flash NOR : la programmation ne peut que passer des bits de 1 a 0.
+                let ancien = self.flash.read_u8(dest);
+                self.flash.write_u8(dest, ancien & octet);
             }
+        }
+    }
+
+    /// Effacement NOR : la zone effacee repasse a 0xFF.
+    fn executer_effacement(&mut self, e: crate::emulator::peripherals::Effacement) {
+        let taille = self.flash.size as u64;
+        let debut = (e.offset as u64).min(taille);
+        let fin = (e.offset as u64 + e.len as u64).min(taille);
+        for o in debut..fin {
+            self.flash.write_u8(o as usize, 0xFF);
         }
     }
 
@@ -749,19 +776,13 @@ impl MemoryBus {
             return;
         }
         let nvic = Nvic::default();
-        let mut crc: u16 = 0;
-        for i in 0..c.length {
-            let octet = self.read_u8(c.source.wrapping_add(i), p, &nvic);
-            crc ^= octet as u16;
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 {
-                    (crc >> 1) ^ c.polynome
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        p.crc.resultat = crc as u32;
+        p.crc.resultat = if let Some(g) = c.generalise {
+            let octets = (0..c.length).map(|i| self.read_u8(c.source.wrapping_add(i), p, &nvic));
+            crate::emulator::peripherals::ChecksumUnit::calculer_generalise(octets, &g)
+        } else {
+            let octets = (0..c.length).map(|i| self.read_u8(c.source.wrapping_add(i), p, &nvic));
+            crate::emulator::peripherals::ChecksumUnit::crc16(octets, c.polynome) as u32
+        };
     }
 
     /// Realise le calcul AES demande par le moteur cryptographique.
@@ -899,6 +920,9 @@ impl MemoryBus {
             periph::FLASH_CTL => {
                 if let Some(t) = p.flashctl.write_reg(off, val) {
                     self.executer_transfert(t, p);
+                }
+                if let Some(e) = p.flashctl.effacement.take() {
+                    self.executer_effacement(e);
                 }
             }
             periph::WDT if crate::emulator::peripherals::AdcPile::handles(off) => {

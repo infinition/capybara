@@ -64,10 +64,27 @@ pub struct FlashController {
     /// Journal des transferts, avec leur sens. Sert a verifier qui ecrit en
     /// flash plutot qu'a le deduire de l'ordre des ecritures de registres.
     pub transferts: Vec<(u32, u32, u32, bool)>,
+    /// Registres d'adresse d'effacement (ADDRH 0x08, ADDRL 0x0C) et demande en
+    /// attente. Non serialises pour garder la compatibilite des instantanes.
+    #[serde(skip)]
+    pub addrh: u32,
+    #[serde(skip)]
+    pub addrl: u32,
+    #[serde(skip)]
+    pub effacement: Option<Effacement>,
+}
+
+/// Effacement NOR demande au bus : decalage flash et longueur en octets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Effacement {
+    pub offset: u32,
+    pub len: u32,
 }
 
 pub const CTRL: u32 = 0x000;
 pub const COMMAND: u32 = 0x004;
+pub const ADDRH: u32 = 0x008;
+pub const ADDRL: u32 = 0x00C;
 pub const INDEX: u32 = 0x010;
 pub const DATA: u32 = 0x014;
 /// Paire d'identification, rendue d'un bloc : fabricant en bits 15:8,
@@ -105,6 +122,10 @@ pub const DMA_VERS_MEMOIRE: u32 = 0x2;
 pub const MX25L12835F_REMS: u32 = 0x0000_C217;
 /// Bit d'ordre d'ecriture d'un registre de la puce, dans COMMAND.
 pub const CMD_ECRIRE_REGISTRE: u32 = 1 << 11;
+/// Bits d'effacement de FLASH_CMD (SDK SPIFC) : puce 8, bloc 9, secteur 10.
+pub const CMD_EFFACER_PUCE: u32 = 1 << 8;
+pub const CMD_EFFACER_BLOC: u32 = 1 << 9;
+pub const CMD_EFFACER_SECTEUR: u32 = 1 << 10;
 /// Valeur du registre de configuration au repos : Quad Enable pose, aucune
 /// ecriture en cours.
 pub const REGISTRE_AU_REPOS: u32 = 0x40;
@@ -128,6 +149,9 @@ impl Default for FlashController {
             dma_ctrl: 0,
             last_transfer: None,
             transferts: Vec::new(),
+            addrh: 0,
+            addrl: 0,
+            effacement: None,
         }
     }
 }
@@ -139,6 +163,8 @@ impl FlashController {
             // Le firmware scrute ce registre en attendant la fin d'une commande.
             // Sans latence modelisee, elle est toujours terminee.
             COMMAND => 0,
+            ADDRH => self.addrh,
+            ADDRL => self.addrl,
             INDEX => self.index,
             DATA => self.registre,
             ID_JEDEC => self.reponse,
@@ -167,7 +193,29 @@ impl FlashController {
                 if val & CMD_ECRIRE_REGISTRE != 0 {
                     self.registre = self.valeur_a_ecrire;
                 }
+                // Convention SDK SPIFC_Erase : adresse decalee d'un bit a droite
+                // entre ADDRH (22:16) et ADDRL (15:0).
+                let adresse =
+                    ((((self.addrh & 0x7F) << 16) | (self.addrl & 0xFFFF)) << 1) & 0x00FF_FFFF;
+                if val & CMD_EFFACER_SECTEUR != 0 {
+                    self.effacement = Some(Effacement {
+                        offset: adresse & !0xFFF,
+                        len: 4096,
+                    });
+                } else if val & CMD_EFFACER_BLOC != 0 {
+                    self.effacement = Some(Effacement {
+                        offset: adresse & !0xFFFF,
+                        len: 65536,
+                    });
+                } else if val & CMD_EFFACER_PUCE != 0 {
+                    self.effacement = Some(Effacement {
+                        offset: 0,
+                        len: 16 * 1024 * 1024,
+                    });
+                }
             }
+            ADDRH => self.addrh = val,
+            ADDRL => self.addrl = val,
             // Ce registre porte la donnee a ecrire ; elle n'est prise en compte
             // qu'a l'ordre d'ecriture, sur COMMAND.
             INDEX => {

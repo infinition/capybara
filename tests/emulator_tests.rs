@@ -1755,6 +1755,11 @@ fn le_dma_flash_lit_et_ecrit_selon_son_bit_de_direction() {
     }
 
     // Bit de direction a zero : memoire vers flash, ce qui permet de sauvegarder.
+    // Sur flash NOR, il faut effacer le secteur avant de reprogrammer des bits a 1.
+    let demi = 0xEFE000u32 >> 1;
+    bus.write_u32(fc + 0x08, demi >> 16, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x0C, demi & 0xFFFF, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x04, 1 << 10, &mut periph, &mut nvic);
     for i in 0..32u32 {
         bus.write_u8(tampon + i, 0x50 + i as u8, &mut periph, &mut nvic);
     }
@@ -2108,4 +2113,222 @@ fn un_rvr_nul_laisse_le_systick_a_l_arret() {
     }
     assert_eq!(nvic.read_reg(SYST_CVR), 0);
     assert!(!nvic.systick_pending);
+}
+
+#[test]
+fn ldm16_ne_reecrit_pas_la_base_si_rn_est_dans_la_liste() {
+    let mut regs = Registers::default();
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+    let base = map::SRAM_BASE + 0x300;
+    bus.write_u32(base, 0x1111_2222, &mut periph, &mut nvic);
+    bus.write_u32(base + 4, 0x3333_4444, &mut periph, &mut nvic);
+
+    // LDMIA r0, {r0, r1} : 0xC803 -> r0 dans la liste, pas de writeback.
+    regs.set_reg(0, base);
+    assert!(matches!(
+        Thumb16::execute(0xC803, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(0), 0x1111_2222);
+    assert_eq!(regs.get_reg(1), 0x3333_4444);
+
+    // LDMIA r0!, {r1, r2} : 0xC806 -> r0 hors liste, writeback de +8.
+    regs.set_reg(0, base);
+    assert!(matches!(
+        Thumb16::execute(0xC806, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(0), base + 8);
+    assert_eq!(regs.get_reg(1), 0x1111_2222);
+    assert_eq!(regs.get_reg(2), 0x3333_4444);
+}
+
+#[test]
+fn rev_et_rbit_32_bits_inversent_octets_et_bits() {
+    let mut regs = Registers::default();
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+    regs.set_reg(1, 0x1234_80AB);
+
+    // REV.W r2, r1 : 0xFA91 0xF281
+    assert!(matches!(
+        Thumb32::execute(0xFA91, 0xF281, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(2), 0xAB80_3412);
+
+    // REV16.W r3, r1 : 0xFA91 0xF391
+    assert!(matches!(
+        Thumb32::execute(0xFA91, 0xF391, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(3), 0x3412_AB80);
+
+    // RBIT r4, r1 : 0xFA91 0xF4A1
+    assert!(matches!(
+        Thumb32::execute(0xFA91, 0xF4A1, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(4), 0x1234_80ABu32.reverse_bits());
+
+    // REVSH.W r5, r1 : 0xFA91 0xF5B1 (0x80AB -> 0xAB80 etendu en signe)
+    assert!(matches!(
+        Thumb32::execute(0xFA91, 0xF5B1, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(5), 0xFFFF_AB80);
+}
+
+#[test]
+fn pld_pli_et_ldrd_litteral_aligne_pc() {
+    let mut regs = Registers::default();
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+
+    // PLD [r0, #0] = LDRB.W pc, [r0, #0] : 0xF890 0xF000. Aucun branchement.
+    regs.pc = 0x200;
+    regs.set_reg(0, map::SRAM_BASE);
+    assert!(matches!(
+        Thumb32::execute(0xF890, 0xF000, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(1)
+    ));
+    assert_eq!(regs.pc, 0x200);
+
+    // Encodage non alloue (size = 3 : 0xF8F0 0x0000) -> Undefined.
+    assert!(matches!(
+        Thumb32::execute(0xF8F0, 0x0000, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Undefined(_)
+    ));
+
+    // LDRD r0, r1, [pc, #8] avec PC non aligne sur 4 (0x106 -> Align(PC,4) = 0x104).
+    // Adresse cible = 0x104 + 8 = 0x10C.
+    bus.pram.data[0x10C..0x110].copy_from_slice(&0xCAFE_BABEu32.to_le_bytes());
+    bus.pram.data[0x110..0x114].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    regs.pc = 0x106;
+    // 1110 100 1(P) 1(U) 1 0(W) 1(L) 1111(PC) = 0xE9DF ; rt=0, rt2=1, imm8=2 (8 octets) = 0x0102
+    assert!(matches!(
+        Thumb32::execute(0xE9DF, 0x0102, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(_)
+    ));
+    assert_eq!(regs.get_reg(0), 0xCAFE_BABE);
+    assert_eq!(regs.get_reg(1), 0xDEAD_BEEF);
+}
+
+#[test]
+fn misc16_non_alloues_retournent_undefined() {
+    let mut regs = Registers::default();
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+
+    for op in [0xBA80u16, 0xB700, 0xB800, 0xB650] {
+        assert!(
+            matches!(
+                Thumb16::execute(op, &mut regs, &mut bus, &mut periph, &mut nvic),
+                StepResult::Undefined(_)
+            ),
+            "opcode 0x{op:04X} doit etre Undefined"
+        );
+    }
+    // NOP (0xBF00) reste valide.
+    assert!(matches!(
+        Thumb16::execute(0xBF00, &mut regs, &mut bus, &mut periph, &mut nvic),
+        StepResult::Ok(1)
+    ));
+}
+
+#[test]
+fn uart1_ecriture_octet_et_demi_mot_ne_depile_pas_rx() {
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+
+    // Active UART1 (EN + TX + RX) et fait entrer les 3 octets dans rx_fifo.
+    bus.write_u32(periph::UART1 + 0x30, 0xC1, &mut periph, &mut nvic);
+    periph.uart.inject_rx_bytes(&[0x41, 0x42, 0x43]);
+    periph.uart.tick(1_000_000, 96_000_000);
+    assert_eq!(periph.uart.rx_fifo.len(), 3);
+
+    // Ecriture octet puis demi-mot dans THR (0x4000_B000) : ne doit pas lire RBR.
+    bus.write_u8(periph::UART1, 0x55, &mut periph, &mut nvic);
+    bus.write_u16(periph::UART1, 0x0066, &mut periph, &mut nvic);
+
+    assert_eq!(periph.uart.tx_fifo.iter().copied().collect::<Vec<_>>(), vec![0x55, 0x66]);
+    assert_eq!(bus.read_u32(periph::UART1, &mut periph, &nvic) & 0xFF, 0x41);
+    assert_eq!(bus.read_u32(periph::UART1, &mut periph, &nvic) & 0xFF, 0x42);
+    assert_eq!(bus.read_u32(periph::UART1, &mut periph, &nvic) & 0xFF, 0x43);
+}
+
+#[test]
+fn flash_nor_efface_secteur_et_programme_en_et_logique() {
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+    let fc = periph::FLASH_CTL;
+    let tampon = map::SRAM_BASE + 0x400;
+
+    // Remplit deux secteurs voisins (0x100000 et 0x101000) de donnees non effacees.
+    for i in 0..4096usize {
+        bus.flash.write_u8(0x100000 + i, 0xAA);
+        bus.flash.write_u8(0x101000 + i, 0x55);
+    }
+
+    // Sans effacement, programmer 0xF0 sur 0xAA donne 0xAA & 0xF0 = 0xA0.
+    bus.write_u8(tampon, 0xF0, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x10C, 0x6010_0000, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x104, 1, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x100, tampon, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x108, 1, &mut periph, &mut nvic);
+    assert_eq!(bus.flash.read_u8(0x100000), 0xA0);
+
+    // Effacement secteur de 0x100000 : remet exactement 4 Ko a 0xFF sans toucher 0x101000.
+    let demi = 0x100000u32 >> 1;
+    bus.write_u32(fc + 0x08, demi >> 16, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x0C, demi & 0xFFFF, &mut periph, &mut nvic);
+    bus.write_u32(fc + 0x04, 1 << 10, &mut periph, &mut nvic);
+    assert_eq!(bus.flash.read_u8(0x100000), 0xFF);
+    assert_eq!(bus.flash.read_u8(0x100FFF), 0xFF);
+    assert_eq!(bus.flash.read_u8(0x101000), 0x55);
+
+    // Apres effacement, programmer 0xF0 ecrit bien 0xF0.
+    bus.write_u32(fc + 0x108, 1, &mut periph, &mut nvic);
+    assert_eq!(bus.flash.read_u8(0x100000), 0xF0);
+}
+
+#[test]
+fn crc_supporte_crc32_modbus_et_additionneur() {
+    let mut bus = MemoryBus::default();
+    let mut periph = Peripherals::default();
+    let mut nvic = Nvic::default();
+    let cs = periph::CHECKSUM;
+    let src = map::SRAM_BASE + 0x500;
+    for (i, &b) in b"123456789".iter().enumerate() {
+        bus.write_u8(src + i as u32, b, &mut periph, &mut nvic);
+    }
+
+    // CRC-32 IEEE : largeur 32 (ordre = 31 -> 0x1F0), init=1 (b0), xor=1 (b1), poly 0xEDB88320.
+    bus.write_u32(cs + 0x18, 0xEDB8_8320, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x14, (31 << 4) | 0b11, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x04, src, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x08, 9, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x00, 0, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x00, 0x10, &mut periph, &mut nvic);
+    assert_ne!(bus.read_u32(cs + 0x00, &mut periph, &nvic) & (1 << 9), 0, "CRC_OK doit etre leve");
+    assert_eq!(bus.read_u32(cs + 0x1C, &mut periph, &nvic), 0xCBF4_3926);
+
+    // CRC-16/MODBUS : largeur 16 (ordre = 15), init=1, xor=0, poly 0xA001 -> 0x4B37.
+    bus.write_u32(cs + 0x18, 0xA001, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x14, (15 << 4) | 0b01, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x00, 0, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x00, 0x10, &mut periph, &mut nvic);
+    assert_eq!(bus.read_u32(cs + 0x1C, &mut periph, &nvic), 0x4B37);
+
+    // Mode additionneur (CTRL bit 0 = 1) : somme des octets ASCII de "123456789" = 477.
+    bus.write_u32(cs + 0x00, 0, &mut periph, &mut nvic);
+    bus.write_u32(cs + 0x00, 0x11, &mut periph, &mut nvic);
+    assert_eq!(bus.read_u32(cs + 0x1C, &mut periph, &nvic), 477);
 }

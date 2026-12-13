@@ -45,8 +45,10 @@ pub const MODE_B: u32 = 0x10;
 pub const CONFIG: u32 = 0x14;
 pub const POLY: u32 = 0x18;
 pub const RESULT: u32 = 0x1C;
-/// Bit de lancement dans le registre de controle.
+/// Bits du registre de controle : Mode additionneur (b0), CRC_EN (b4), CRC_OK (b9).
+pub const CTRL_MODE: u32 = 0x01;
 pub const CTRL_START: u32 = 0x10;
+pub const CTRL_OK: u32 = 1 << 9;
 /// Polynome par defaut tant que le firmware n'en a pas programme.
 pub const POLY_ARC_REFLECHI: u16 = 0xA001;
 
@@ -66,20 +68,31 @@ impl Default for ChecksumUnit {
     }
 }
 
+/// Parametres d'un calcul CRC/additionneur issu des registres CONFIG et CTRL.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Generalise {
+    pub largeur: u32,
+    pub init_uns: bool,
+    pub xor_uns: bool,
+    pub additionneur: bool,
+    pub polynome32: u32,
+}
+
 /// Calcul demande, a executer par le bus qui seul voit la memoire.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Calcul {
     pub source: u32,
     pub length: u32,
     pub polynome: u16,
+    #[serde(default)]
+    pub generalise: Option<Generalise>,
 }
 
 impl ChecksumUnit {
     pub fn read_reg(&self, offset: u32) -> u32 {
         match offset {
-            // Le bit de lancement retombe des la fin du calcul, et celui-ci est
-            // instantane : le registre se lit donc toujours au repos.
-            CTRL => self.ctrl & !CTRL_START,
+            // CRC_EN reste tel qu'ecrit ; CRC_OK (b9) signale la fin du calcul.
+            CTRL => self.ctrl,
             SOURCE => self.source,
             LENGTH => self.length,
             MODE_A => self.mode_a,
@@ -101,19 +114,66 @@ impl ChecksumUnit {
             CONFIG => self.config = val,
             POLY => self.polynome = val,
             CTRL => {
-                self.ctrl = val;
-                if val & CTRL_START != 0 && self.length != 0 {
-                    self.calculs += 1;
-                    return Some(Calcul {
-                        source: self.source,
-                        length: self.length,
-                        polynome: self.polynome as u16,
-                    });
+                // Le calcul part sur le front montant de CRC_EN ; CRC_OK est leve
+                // des la fin (calcul instantane).
+                let avant = self.ctrl;
+                self.ctrl = (val & !CTRL_OK) | (avant & CTRL_OK);
+                if val & CTRL_START != 0 && avant & CTRL_START == 0 {
+                    self.ctrl &= !CTRL_OK;
+                    if self.length != 0 {
+                        self.calculs += 1;
+                        let ordre = (self.config >> 4) & 0x1F;
+                        let g = Generalise {
+                            largeur: ordre + 1,
+                            init_uns: self.config & 1 != 0,
+                            xor_uns: self.config & 2 != 0,
+                            additionneur: val & CTRL_MODE != 0,
+                            polynome32: self.polynome,
+                        };
+                        self.ctrl |= CTRL_OK;
+                        return Some(Calcul {
+                            source: self.source,
+                            length: self.length,
+                            polynome: self.polynome as u16,
+                            generalise: Some(g),
+                        });
+                    }
+                    self.ctrl |= CTRL_OK;
                 }
             }
             _ => {}
         }
         None
+    }
+
+    /// CRC reflechi de largeur 1..=32 bits, ou somme des octets en mode additionneur.
+    pub fn calculer_generalise(octets: impl Iterator<Item = u8>, g: &Generalise) -> u32 {
+        if g.additionneur {
+            return octets.fold(0u32, |s, b| s.wrapping_add(b as u32));
+        }
+        let largeur = g.largeur.clamp(1, 32);
+        let masque: u32 = if largeur == 32 {
+            u32::MAX
+        } else {
+            (1u32 << largeur) - 1
+        };
+        let poly = g.polynome32 & masque;
+        let mut crc: u32 = if g.init_uns { masque } else { 0 };
+        for b in octets {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ poly
+                } else {
+                    crc >> 1
+                };
+            }
+            crc &= masque;
+        }
+        if g.xor_uns {
+            crc ^= masque;
+        }
+        crc
     }
 
     /// CRC 16 bits a decalage vers la droite, le polynome etant deja reflechi.

@@ -574,7 +574,7 @@ impl Thumb16 {
                 0 => rm_val.swap_bytes(), // REV
                 1 => ((rm_val & 0x00FF00FF) << 8) | ((rm_val & 0xFF00FF00) >> 8), // REV16
                 3 => (rm_val as i16).swap_bytes() as i32 as u32, // REVSH
-                _ => rm_val,
+                _ => return StepResult::Undefined(w),
             };
             regs.set_reg(rd, res);
             return StepResult::Ok(1);
@@ -629,7 +629,7 @@ impl Thumb16 {
             return StepResult::Ok(2);
         }
 
-        StepResult::Ok(1)
+        StepResult::Undefined(w)
     }
 
     fn exec_ldm_stm(
@@ -655,7 +655,10 @@ impl Thumb16 {
                 addr += 4;
             }
         }
-        regs.set_reg(rn, addr);
+        // En ARMv7-M, LDM 16 bits n'ecrit pas en retour la base si Rn est dans la liste.
+        if !is_ldm || (list & (1 << rn)) == 0 {
+            regs.set_reg(rn, addr);
+        }
         StepResult::Ok(2)
     }
 

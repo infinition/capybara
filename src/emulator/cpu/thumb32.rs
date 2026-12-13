@@ -316,6 +316,22 @@ impl Thumb32 {
             return StepResult::Ok(1);
         }
 
+        // 4d. REV.W, REV16.W, RBIT, REVSH.W : 1111 1010 1001 rm | 1111 rd 10 op 0 rm.
+        if (w1 & 0xFFF0) == 0xFA90 && (w2 & 0xF0C0) == 0xF080 {
+            let rm = (w1 & 0xF) as u8;
+            let rd = ((w2 >> 8) & 0xF) as u8;
+            let op = (w2 >> 4) & 3;
+            let val = regs.get_reg(rm);
+            let res = match op {
+                0 => val.swap_bytes(),
+                1 => ((val & 0x00FF_00FF) << 8) | ((val & 0xFF00_FF00) >> 8),
+                2 => val.reverse_bits(),
+                _ => (val as i16).swap_bytes() as i32 as u32,
+            };
+            regs.set_reg(rd, res);
+            return StepResult::Ok(1);
+        }
+
         // 5. CLZ (Count Leading Zeros): 1111 1010 1011 rm 1111 rd 1000 rm
         if (w1 & 0xFFF0) == 0xFAB0 && (w2 & 0xF0F0) == 0xF080 {
             let rm = (w1 & 0xF) as u8;
@@ -489,6 +505,17 @@ impl Thumb32 {
             let rn = (w1 & 0xF) as u8;
             let rd = ((w2 >> 12) & 0xF) as u8;
 
+            // Encodages non alloues : taille 11, ecriture signee, LDRSW, STR litteral.
+            if size == 3 || (!is_ldr && (is_signed || rn == 0xF)) || (is_ldr && is_signed && size == 2) {
+                return StepResult::Undefined(w1);
+            }
+
+            // En ARMv7-M, LDRB/LDRSB/LDRH/LDRSH avec Rt = PC sont des hints PLD/PLI :
+            // aucun acces bus, aucun writeback, aucun branchement.
+            if is_ldr && rd == 0xF && size < 2 {
+                return StepResult::Ok(1);
+            }
+
             // Mise a jour differee de la base, pour les formes indexees.
             let mut writeback: Option<(u8, u32)> = None;
 
@@ -612,7 +639,11 @@ impl Thumb32 {
                 let rt2 = ((w2 >> 8) & 0xF) as u8;
                 let imm = ((w2 & 0xFF) as u32) << 2;
 
-                let base = regs.get_reg(rn);
+                let base = if rn == 0xF {
+                    regs.pc & !3
+                } else {
+                    regs.get_reg(rn)
+                };
                 let offset = if u != 0 { base.wrapping_add(imm) } else { base.wrapping_sub(imm) };
                 // Pre-indexe : l'adresse est celle apres application de l'offset.
                 // Post-indexe : l'acces se fait a la base, l'offset suit.
@@ -629,7 +660,7 @@ impl Thumb32 {
                     bus.write_u32(addr, a, periph, nvic);
                     bus.write_u32(addr.wrapping_add(4), b, periph, nvic);
                 }
-                if wb != 0 {
+                if wb != 0 && rn != 0xF {
                     regs.set_reg(rn, offset);
                 }
                 return StepResult::Ok(3);
