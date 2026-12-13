@@ -1970,3 +1970,42 @@ fn test_controleur_usb_echange_paquets() {
     let premier = usb.read_reg(0x34);
     assert_eq!(premier, b'T' as u32);
 }
+
+#[test]
+fn une_instruction_sautee_d_un_bloc_it_fait_avancer_les_peripheriques() {
+    // Boucle dont l'instruction conditionnelle est toujours sautee :
+    //   0x100  cmp   r0, #1      (r0 = 0 : Z reste a zero)
+    //   0x102  it    eq
+    //   0x104  moveq r1, #2      (jamais executee)
+    //   0x106  b     0x100
+    let mut machine = Machine::new();
+    for (i, mot) in [0x2801u16, 0xBF08, 0x2102, 0xE7FB].iter().enumerate() {
+        let a = 0x100 + i * 2;
+        machine.bus.pram.data[a..a + 2].copy_from_slice(&mot.to_le_bytes());
+    }
+    machine.cpu.regs.pc = 0x100;
+    machine.cpu.regs.set_reg(0, 0);
+    machine.cpu.regs.set_reg(1, 0);
+
+    // SysTick en compteur libre, sans interruption : il mesure le temps que
+    // voient les peripheriques, cycle pour cycle.
+    machine.cpu.nvic.syst_csr = 0b101;
+    machine.cpu.nvic.syst_rvr = 0x00FF_FFFF;
+    machine.cpu.nvic.syst_cvr = 0x00FF_FFFF;
+
+    let depart = machine.cpu.cycles;
+    for _ in 0..40_000 {
+        assert!(matches!(machine.step(), StepResult::Ok(_)));
+    }
+    assert_eq!(machine.cpu.regs.get_reg(1), 0, "le moveq ne doit jamais s'executer");
+
+    let coeur = machine.cpu.cycles - depart;
+    let peripheriques = u64::from(0x00FF_FFFF - machine.cpu.nvic.syst_cvr);
+    // Les peripheriques sont entretenus par tranches de 256 cycles : au plus
+    // une tranche peut rester en attente. Sans le cycle de l'instruction
+    // sautee, l'ecart serait de dix mille cycles, un par tour de boucle.
+    assert!(
+        coeur - peripheriques < 256,
+        "coeur {coeur} cycles, peripheriques {peripheriques} : l'ecart doit tenir dans une tranche"
+    );
+}
