@@ -1970,3 +1970,103 @@ fn test_controleur_usb_echange_paquets() {
     let premier = usb.read_reg(0x34);
     assert_eq!(premier, b'T' as u32);
 }
+
+/// Registres SysTick, adresses du System Control Space.
+const SYST_CSR: u32 = 0xE000_E010;
+const SYST_RVR: u32 = 0xE000_E014;
+const SYST_CVR: u32 = 0xE000_E018;
+
+#[test]
+fn le_systick_bat_exactement_rvr_plus_un_cycles() {
+    // La milliseconde du firmware : RVR = 95 999 a 96 MHz. Les peripheriques
+    // sont entretenus par tranches irregulieres, comme quand les instructions
+    // debordent du grain de 256 cycles.
+    let mut nvic = Nvic::default();
+    nvic.syst_csr = 0b011;
+    nvic.syst_rvr = 95_999;
+    nvic.syst_cvr = 95_999;
+
+    // Valeur du registre apres t cycles : il atteint zero au cycle 95 999,
+    // recharge au suivant, et repasse par zero toutes les 96 000.
+    let attendu = |t: u64| -> u32 {
+        if t < 95_999 {
+            return (95_999 - t) as u32;
+        }
+        let dans_la_periode = (t - 95_999) % 96_000;
+        if dans_la_periode == 0 { 0 } else { (96_000 - dans_la_periode) as u32 }
+    };
+
+    let tranches = [256u32, 257, 258, 259, 260, 263];
+    let total: u64 = 96_000 * 10_000;
+    let (mut ecoules, mut battements, mut i) = (0u64, 0u32, 0usize);
+    while ecoules < total {
+        let t = (tranches[i % tranches.len()] as u64).min(total - ecoules) as u32;
+        i += 1;
+        if nvic.tick_systick(t) {
+            battements += 1;
+        }
+        ecoules += t as u64;
+        assert_eq!(nvic.read_reg(SYST_CVR), attendu(ecoules), "CVR apres {ecoules} cycles");
+    }
+    // Le dix-millieme passage par zero tombe au cycle 959 999 999 ; au cycle
+    // suivant, le compteur a recharge RVR.
+    assert_eq!(battements, 10_000, "dix secondes doivent compter dix mille millisecondes");
+    assert_eq!(nvic.read_reg(SYST_CVR), 95_999);
+}
+
+#[test]
+fn le_systick_garde_un_compte_au_dessus_d_un_rvr_abaisse() {
+    // Compteur libre en cours (RVR = 0xFFFFFF), puis RVR ramene a la
+    // milliseconde sans effacer CVR : le compte en cours se poursuit, le
+    // nouveau RVR ne sert qu'au rechargement.
+    let mut nvic = Nvic::default();
+    nvic.syst_csr = 0b011;
+    nvic.syst_rvr = 0x00FF_FFFF;
+    nvic.syst_cvr = 0x0080_0000;
+    nvic.write_reg(SYST_RVR, 95_999);
+
+    assert!(!nvic.tick_systick(1000));
+    assert_eq!(nvic.read_reg(SYST_CVR), 0x0080_0000 - 1000, "le compte en cours se lit tel quel");
+
+    // Jusqu'au passage par zero, puis une periode complete avec le nouveau RVR.
+    assert!(nvic.tick_systick(0x0080_0000 - 1000));
+    assert_eq!(nvic.read_reg(SYST_CVR), 0);
+    assert!(!nvic.tick_systick(95_999));
+    assert_eq!(nvic.read_reg(SYST_CVR), 1);
+    assert!(nvic.tick_systick(1), "passage par zero une periode de RVR + 1 cycles plus tard");
+}
+
+#[test]
+fn une_ecriture_de_cvr_ne_declenche_pas_le_systick() {
+    // La sequence de SysTick_Config : RVR, CVR efface, puis CSR. Le compteur
+    // a zero recharge au premier cycle sans signaler de passage : la premiere
+    // milliseconde tombe une periode plus tard, pas tout de suite.
+    let mut nvic = Nvic::default();
+    nvic.write_reg(SYST_RVR, 95_999);
+    nvic.write_reg(SYST_CVR, 1234);
+    nvic.write_reg(SYST_CSR, 0b111);
+    assert_eq!(nvic.read_reg(SYST_CVR), 0);
+
+    assert!(!nvic.tick_systick(256), "pas d'exception juste apres l'effacement");
+    assert!(!nvic.systick_pending);
+    assert_eq!(nvic.read_reg(SYST_CVR), 96_000 - 256);
+    assert_eq!(nvic.read_reg(SYST_CSR) & (1 << 16), 0, "COUNTFLAG reste a zero");
+
+    assert!(!nvic.tick_systick(96_000 - 256 - 1));
+    assert!(nvic.tick_systick(1), "premier passage par zero au cycle 96 000");
+    assert!(nvic.systick_pending);
+}
+
+#[test]
+fn un_rvr_nul_laisse_le_systick_a_l_arret() {
+    // Avec RVR a zero, le compteur reste a zero et ne passe jamais de 1 a 0.
+    let mut nvic = Nvic::default();
+    nvic.syst_csr = 0b011;
+    nvic.syst_rvr = 0;
+    nvic.syst_cvr = 0;
+    for _ in 0..100 {
+        assert!(!nvic.tick_systick(256));
+    }
+    assert_eq!(nvic.read_reg(SYST_CVR), 0);
+    assert!(!nvic.systick_pending);
+}
