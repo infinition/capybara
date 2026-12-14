@@ -359,11 +359,17 @@ pub struct TamagotchiApp {
     pub perimee_jusqu: u64,
     /// Notes relevees pendant la tranche d'emulation, avec leur duree en cycles.
     pub notes: Vec<(f32, u64)>,
-    /// Cycles dus a la console, en retard a rattraper.
-    ///
-    /// La dette est bornee : apres un a coup de l'interface, il ne faut pas que
-    /// l'emulation reparte en trombe pour se rattraper.
-    pub cycles_dus: f64,
+    /// Repere de l'allure : un instant de l'horloge murale et `cycles_emules`
+    /// a cet instant. La console doit avoir avance, depuis, du temps reel
+    /// ecoule multiplie par la vitesse. Rien quand l'emulation ne tourne pas a
+    /// une vitesse finie.
+    ancre_allure: Option<(std::time::Instant, f64)>,
+    /// Cycles emules par les tranches, le compteur sur lequel l'allure est
+    /// tenue. Il ne bouge que dans la boucle d'emulation et ne recule jamais :
+    /// un reveil, qui remet le compteur du coeur a zero au milieu d'une
+    /// tranche, un chargement ou un point de reprise ne comptent ni comme du
+    /// retard ni comme de l'avance.
+    cycles_emules: u64,
     /// Icone de zone de notification. Son absence n'empeche pas l'application
     /// de fonctionner sur un bureau qui ne fournit pas ce service.
     tray: Option<crate::tray::Tray>,
@@ -379,6 +385,116 @@ fn budget_d_une_image(budget_ms: u64, vitesse: f32) -> u64 {
     ((budget_ms as f32) * vitesse.clamp(1.0, 8.0))
         .min(200.0)
         .max(1.0) as u64
+}
+
+/// Plus grand ecart a l'horloge murale que l'emulation rattrape, en secondes.
+///
+/// Un a coup de l'interface (fenetre deplacee, ecriture d'un point de reprise)
+/// se rattrape entierement : chaque seconde perdue le serait aussi pour
+/// l'horloge de la console, et donc pour la sauvegarde. Au dela, apres une
+/// mise en veille de l'ordinateur ou un point d'arret, on repart de l'instant
+/// present plutot que d'emuler en trombe tout le retard.
+const RATTRAPAGE_MAX_S: f64 = 2.0;
+
+/// Valeur que `emules` doit atteindre a l'instant `maintenant`.
+///
+/// L'allure est tenue sur un repere fixe de l'horloge murale plutot qu'en
+/// additionnant la duree de chaque image : un depassement de la tranche
+/// precedente est deduit de la suivante, et un retard bref se rattrape au
+/// lieu d'etre perdu. Le repere repart de l'instant present quand l'ecart
+/// depasse `RATTRAPAGE_MAX_S`. `cycles_par_seconde` inclut deja la vitesse
+/// demandee.
+fn cible_de_l_allure(
+    ancre: &mut Option<(std::time::Instant, f64)>,
+    emules: u64,
+    maintenant: std::time::Instant,
+    cycles_par_seconde: f64,
+) -> f64 {
+    let (instant, depart) = *ancre.get_or_insert((maintenant, emules as f64));
+    let cible = depart
+        + maintenant.saturating_duration_since(instant).as_secs_f64() * cycles_par_seconde;
+    if (cible - emules as f64).abs() > cycles_par_seconde * RATTRAPAGE_MAX_S {
+        *ancre = Some((maintenant, emules as f64));
+        return emules as f64;
+    }
+    cible
+}
+
+/// Cycles emules par un appel a `run_frame`, vus sur le compteur du coeur.
+///
+/// Un reveil remet ce compteur a zero en cours d'appel : seul ce qui a ete
+/// fait depuis le reveil est alors compte, les quelques cycles d'avant sont
+/// perdus pour l'allure.
+fn avance_du_coeur(avant: u64, apres: u64) -> u64 {
+    if apres >= avant {
+        apres - avant
+    } else {
+        apres
+    }
+}
+
+#[cfg(test)]
+mod tests_allure {
+    use super::{avance_du_coeur, cible_de_l_allure};
+    use std::time::{Duration, Instant};
+
+    const HZ: f64 = 96_000_000.0;
+
+    #[test]
+    fn l_allure_suit_l_horloge_murale_et_reporte_le_depassement() {
+        let t0 = Instant::now();
+        let mut ancre = None;
+        // Premiere image : le repere est pose, rien a emuler.
+        assert_eq!(cible_de_l_allure(&mut ancre, 1000, t0, HZ), 1000.0);
+        // 16 ms plus tard, la console doit avoir avance de 16 ms.
+        let t1 = t0 + Duration::from_millis(16);
+        assert_eq!(cible_de_l_allure(&mut ancre, 1000, t1, HZ), 1000.0 + 0.016 * HZ);
+        // La tranche a depasse sa cible de 30 000 cycles : l'image suivante
+        // vise toujours le repere, le depassement n'est pas offert.
+        let fait = 1000 + 1_536_000 + 30_000;
+        let t2 = t0 + Duration::from_millis(32);
+        assert_eq!(cible_de_l_allure(&mut ancre, fait, t2, HZ), 1000.0 + 0.032 * HZ);
+    }
+
+    #[test]
+    fn un_a_coup_bref_se_rattrape_entierement() {
+        let t0 = Instant::now();
+        let mut ancre = None;
+        cible_de_l_allure(&mut ancre, 0, t0, HZ);
+        // L'interface a ete bloquee 1,5 s : tout le retard reste du.
+        let t1 = t0 + Duration::from_millis(1500);
+        assert_eq!(cible_de_l_allure(&mut ancre, 0, t1, HZ), 1.5 * HZ);
+    }
+
+    #[test]
+    fn un_long_arret_repart_de_l_instant_present() {
+        let t0 = Instant::now();
+        let mut ancre = None;
+        cible_de_l_allure(&mut ancre, 0, t0, HZ);
+        // Dix secondes sans image (mise en veille) : le retard est abandonne.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(cible_de_l_allure(&mut ancre, 0, t1, HZ), 0.0);
+        // Et l'allure reprend normalement depuis ce nouvel instant.
+        let t2 = t1 + Duration::from_millis(16);
+        assert_eq!(cible_de_l_allure(&mut ancre, 0, t2, HZ), 0.016 * HZ);
+    }
+
+    #[test]
+    fn un_reveil_en_cours_de_tranche_ne_compte_que_l_apres() {
+        // Avance ordinaire.
+        assert_eq!(avance_du_coeur(5_000_000, 5_400_000), 400_000);
+        // Le compteur du coeur est revenu a zero, puis a avance de 1 000.
+        assert_eq!(avance_du_coeur(5_000_000, 1_000), 1_000);
+    }
+
+    #[test]
+    fn a_vitesse_double_la_cible_avance_deux_fois_plus_vite() {
+        let t0 = Instant::now();
+        let mut ancre = None;
+        cible_de_l_allure(&mut ancre, 0, t0, 2.0 * HZ);
+        let t1 = t0 + Duration::from_millis(100);
+        assert_eq!(cible_de_l_allure(&mut ancre, 0, t1, 2.0 * HZ), 0.2 * HZ);
+    }
 }
 
 impl TamagotchiApp {
@@ -498,7 +614,8 @@ impl TamagotchiApp {
             perimee_jusqu: 0,
             notes: Vec::new(),
             vitesse: 1.0,
-            cycles_dus: 0.0,
+            ancre_allure: None,
+            cycles_emules: 0,
             tray: None,
         };
         // La console reprend ou elle en etait, comme un vrai boitier qu'on
@@ -1142,6 +1259,17 @@ impl TamagotchiApp {
                 None => "aucun".to_string(),
             },
             console.trim_end()
+        )
+    }
+
+    /// Valeur que `cycles_emules` doit atteindre a l'instant `maintenant`,
+    /// voir la fonction libre du meme nom.
+    fn cible_de_l_allure(&mut self, maintenant: std::time::Instant, par_seconde: f64) -> f64 {
+        cible_de_l_allure(
+            &mut self.ancre_allure,
+            self.cycles_emules,
+            maintenant,
+            self.vitesse as f64 * par_seconde,
         )
     }
 
@@ -3640,7 +3768,7 @@ impl eframe::App for TamagotchiApp {
                 crate::web::Commande::Vitesse(ms) => self.budget_ms = ms,
                 crate::web::Commande::Temps(pourcent) => {
                     self.vitesse = pourcent.min(400) as f32 / 100.0;
-                    self.cycles_dus = 0.0;
+                    self.ancre_allure = None;
                 }
                 crate::web::Commande::Son(actif) => {
                     self.audio.enabled = actif;
@@ -3696,23 +3824,22 @@ impl eframe::App for TamagotchiApp {
                 std::time::Duration::from_millis(budget_d_une_image(self.budget_ms, self.vitesse));
             // Une seconde de console vaut 96 millions de cycles : c'est ce que
             // le firmware declare en armant son SysTick a 95999 pour une
-            // milliseconde. La dette suit donc le temps reel, multipliee par la
-            // vitesse demandee.
+            // milliseconde.
             let par_seconde =
                 crate::emulator::peripherals::snsys::CYCLES_PAR_SECONDE as f64;
-            if self.vitesse.is_finite() {
-                self.cycles_dus += par_seconde * self.vitesse as f64 * _dt as f64;
-                // Au plus un quart de seconde de retard : au dela, on abandonne
-                // le rattrapage plutot que de partir en trombe.
-                self.cycles_dus = self.cycles_dus.min(par_seconde * 0.25);
+            let cible = if self.vitesse.is_finite() {
+                self.cible_de_l_allure(debut, par_seconde)
             } else {
-                self.cycles_dus = f64::INFINITY;
-            }
-            let depart = self.machine.cpu.cycles;
-            while ((self.machine.cpu.cycles - depart) as f64) < self.cycles_dus
-                && debut.elapsed() < limite
-            {
-                if !matches!(self.machine.run_frame(), crate::emulator::StepResult::Ok(_)) {
+                self.ancre_allure = None;
+                f64::INFINITY
+            };
+            let mut avant = self.machine.cpu.cycles;
+            while (self.cycles_emules as f64) < cible && debut.elapsed() < limite {
+                let resultat = self.machine.run_frame();
+                let apres = self.machine.cpu.cycles;
+                self.cycles_emules += avance_du_coeur(avant, apres);
+                avant = apres;
+                if !matches!(resultat, crate::emulator::StepResult::Ok(_)) {
                     break;
                 }
                 // Le lien serie est servi ici, pas seulement autour de la
@@ -3735,8 +3862,6 @@ impl eframe::App for TamagotchiApp {
                     self.note_depuis = self.machine.cpu.cycles;
                 }
             }
-            let faits = (self.machine.cpu.cycles - depart) as f64;
-            self.cycles_dus = (self.cycles_dus - faits).max(0.0);
             self.historique.suivre(&self.machine);
             // Les points de reprise, eux, sont horodates et ecrits sur le
             // disque : un par minute, elagues avec l'age.
@@ -3744,6 +3869,10 @@ impl eframe::App for TamagotchiApp {
             // Sans cela l'interface ne se redessine qu'aux evenements, et
             // l'animation de la console s'arrete des qu'on lache la souris.
             ctx.request_repaint();
+        } else {
+            // En pause ou arretee, la console ne doit rien rattraper a la
+            // reprise : le repere repartira de cet instant.
+            self.ancre_allure = None;
         }
         // Recopie sans attendre les octets que le firmware vient d'emettre.
         self.uart_bridge.poll_serial(&mut self.machine.periph.uart);
@@ -4238,7 +4367,7 @@ impl eframe::App for TamagotchiApp {
                                 let choisi = (self.vitesse - v).abs() < 0.01;
                                 if ui.selectable_label(choisi, nom).clicked() {
                                     self.vitesse = v;
-                                    self.cycles_dus = 0.0;
+                                    self.ancre_allure = None;
                                 }
                             }
                             // Ces deux la sont des outils de mise au point, pas
