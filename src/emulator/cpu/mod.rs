@@ -224,6 +224,42 @@ impl Cpu {
         }
     }
 
+    /// Fait passer le temps sans executer d'instruction, tant que `attendre`
+    /// reste vrai et au plus `plafond` cycles. Rend les cycles ecoules.
+    ///
+    /// Sert aux boucles d'attente active dont on sait qu'elles ne font que
+    /// relire un signal : registres et memoire restent tels quels, seuls le
+    /// compteur de cycles et les peripheriques avancent, par pas qui tombent
+    /// sur les entretiens, la ou les signaux changent. Tout ce qui ferait
+    /// sortir la puce de sa boucle arrete l'avance : une interruption prenable,
+    /// un reveil, une remise a zero.
+    pub fn laisser_passer_le_temps(
+        &mut self,
+        periph: &mut Peripherals,
+        attendre: impl Fn(&Peripherals) -> bool,
+        plafond: u32,
+    ) -> u32 {
+        let mut ecoules = 0;
+        while ecoules < plafond {
+            if self.is_halted
+                || self.nvic.reset_requested
+                || self.regs.itstate != 0
+                || periph.snsys.reveil_demande
+                || periph.dma.irq_a_lever
+                || (self.nvic.en_attente && self.regs.mode == Mode::Thread && self.regs.primask == 0)
+                || !attendre(periph)
+            {
+                break;
+            }
+            let pas = Self::GRAIN_PERIPHERIQUES
+                .saturating_sub(self.cycles_en_attente)
+                .clamp(1, plafond - ecoules);
+            self.finish_execution(pas, periph);
+            ecoules += pas;
+        }
+        ecoules
+    }
+
     #[cfg(feature = "embedded")]
     pub fn can_run_block(&self, cycles: u32, periph: &Peripherals) -> bool {
         !self.is_halted

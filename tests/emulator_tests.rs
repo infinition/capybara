@@ -2332,3 +2332,55 @@ fn crc_supporte_crc32_modbus_et_additionneur() {
     bus.write_u32(cs + 0x00, 0x11, &mut periph, &mut nvic);
     assert_eq!(bus.read_u32(cs + 0x1C, &mut periph, &nvic), 477);
 }
+
+#[test]
+fn le_saut_de_veille_laisse_la_boucle_faire_son_premier_tour() {
+    // La boucle de veille du firmware, reduite a l'essentiel : WFI, puis
+    // l'ecriture qui remet le RTC en marche, puis retour au WFI.
+    //   0x100 WFI ; 0x102 STR r1, [r0] ; 0x104 B 0x100
+    let mut m = Machine::new();
+    for (i, mot) in [0xBF30u16, 0x6001, 0xE7FC].iter().enumerate() {
+        m.bus.pram.data[0x100 + 2 * i..0x102 + 2 * i].copy_from_slice(&mot.to_le_bytes());
+    }
+    m.cpu.regs.pc = 0x100;
+    m.cpu.regs.primask = 1;
+    m.cpu.regs.set_reg(0, 0x4500_0200);
+    m.cpu.regs.set_reg(1, 0xE0);
+    // Reglage de date en cours : RTC arrete. Puis demande de mise hors tension.
+    m.bus.write_u32(0x4500_0200, 0, &mut m.periph, &mut m.cpu.nvic);
+    m.bus.write_u32(0x4500_0300, 1, &mut m.periph, &mut m.cpu.nvic);
+    m.saut_veille = true;
+    m.is_running = true;
+    // Interpretee, la boucle ne parcourrait que quelques centaines de milliers
+    // de cycles en trente mille pas. Une seconde de RTC ecoulee prouve a la
+    // fois que le tour a eu lieu (le RTC tourne) et que la suite est sautee.
+    for _ in 0..30_000 {
+        assert!(matches!(m.step_ou_attendre(), capybara::emulator::StepResult::Ok(_)));
+    }
+    assert!(m.periph.snsys.secondes >= 1, "RTC: {} s", m.periph.snsys.secondes);
+}
+
+#[test]
+fn le_pas_a_pas_du_debogueur_n_avance_pas_le_temps_sur_le_wfi_de_veille() {
+    // Meme boucle de veille, deja parcourue une fois : `step_ou_attendre`
+    // sauterait le WFI, `step` doit l'executer comme une instruction.
+    let mut m = Machine::new();
+    for (i, mot) in [0xBF30u16, 0x6001, 0xE7FC].iter().enumerate() {
+        m.bus.pram.data[0x100 + 2 * i..0x102 + 2 * i].copy_from_slice(&mot.to_le_bytes());
+    }
+    m.cpu.regs.pc = 0x100;
+    m.cpu.regs.primask = 1;
+    m.cpu.regs.set_reg(0, 0x4500_0200);
+    m.cpu.regs.set_reg(1, 0xE0);
+    m.bus.write_u32(0x4500_0300, 1, &mut m.periph, &mut m.cpu.nvic);
+    m.saut_veille = true;
+    m.is_running = true;
+    for _ in 0..3 {
+        assert!(matches!(m.step_ou_attendre(), capybara::emulator::StepResult::Ok(_)));
+    }
+    assert_eq!(m.cpu.regs.pc, 0x100);
+    let avant = m.cpu.cycles;
+    assert!(matches!(m.step(), capybara::emulator::StepResult::Ok(_)));
+    assert_eq!(m.cpu.regs.pc, 0x102, "step must execute the WFI");
+    assert!(m.cpu.cycles - avant < 16, "step advanced {} cycles", m.cpu.cycles - avant);
+}

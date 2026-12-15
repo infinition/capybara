@@ -77,6 +77,9 @@ impl Machine {
     /// l'instantane reviennent a l'image de reference : sans cela une
     /// sauvegarde faite apres l'instantane survivrait a la restauration.
     pub fn restaurer(&mut self, etat: &Instantane) {
+        // Le premier tour de la boucle de veille est a refaire dans l'etat
+        // restaure, voir `avancer_dans_la_veille`.
+        self.veille_wfi_vu = None;
         // La memoire vive change entierement : les adresses de voix relevees
         // avant ne designent plus rien de sur.
         self.voix.clear();
