@@ -1,4 +1,5 @@
 pub mod aes;
+pub mod attente_te;
 pub mod cpu;
 pub mod edition;
 pub mod etat;
@@ -108,6 +109,14 @@ pub struct Machine {
     /// WFI de la veille deja depasse une fois depuis l'endormissement, voir
     /// `avancer_dans_la_veille`.
     pub(crate) veille_wfi_vu: Option<u32>,
+    /// Parcourir l'attente du TE sans l'interpreter, voir `attente_te`. Vrai
+    /// par defaut ; la variable d'environnement `CAPYBARA_SANS_SAUT_TE` le
+    /// coupe, pour comparer avec l'interpretation complete.
+    pub saut_attente_te: bool,
+    /// Offset flash de la fonction d'attente du TE, cherche au chargement.
+    attente_te_decalage: Option<usize>,
+    /// Ses tetes de boucle, pour la base XIP courante.
+    attente_te: Option<attente_te::AttenteTe>,
 }
 
 /// Plus longue avance d'un seul pas dans une attente reconnue, en cycles.
@@ -161,6 +170,9 @@ impl Machine {
             dernier_lr: 0,
             saut_veille: std::env::var_os("CAPYBARA_SANS_SAUT_VEILLE").is_none(),
             veille_wfi_vu: None,
+            saut_attente_te: std::env::var_os("CAPYBARA_SANS_SAUT_TE").is_none(),
+            attente_te_decalage: None,
+            attente_te: None,
         }
     }
 
@@ -176,6 +188,9 @@ impl Machine {
         self.periph.snsys.power_down_requested
             || self.periph.pmu.deep_sleep_active
             || self.veille_wfi_vu.is_some()
+            || self
+                .attente_te
+                .is_some_and(|a| a.boucle(self.cpu.regs.pc).is_some())
     }
 
     /// Si le coeur attend, d'une facon reconnue, un evenement qu'aucune de
@@ -192,7 +207,73 @@ impl Machine {
     #[cold]
     #[inline(never)]
     fn sauter_une_attente(&mut self) -> u32 {
-        self.sauter_veille_profonde()
+        let sautes = self.sauter_veille_profonde();
+        if sautes != 0 {
+            return sautes;
+        }
+        self.sauter_attente_te()
+    }
+
+    /// Recalcule les tetes de boucle de l'attente du TE si la base XIP a
+    /// change, ce que fait le firmware a son demarrage.
+    #[inline(always)]
+    fn actualiser_attente_te(&mut self) {
+        let Some(decalage) = self.attente_te_decalage else {
+            return;
+        };
+        let base = self.periph.xip.base;
+        if self.attente_te.map(|a| a.base_xip) != Some(base) {
+            self.attente_te = attente_te::AttenteTe::placer(decalage, base);
+        }
+    }
+
+    /// Fonction d'attente du TE reconnue dans le firmware charge, et ses tetes
+    /// de boucle pour la base XIP courante si elles sont deja placees.
+    pub fn attente_te(&self) -> (Option<usize>, Option<attente_te::AttenteTe>) {
+        (self.attente_te_decalage, self.attente_te)
+    }
+
+    /// Si le PC est sur une tete de boucle de l'attente du TE et que le TE n'a
+    /// pas encore change, fait passer le temps au lieu d'executer. Rend les
+    /// cycles ecoules, zero quand il faut interpreter normalement.
+    #[inline(always)]
+    fn sauter_attente_te(&mut self) -> u32 {
+        if !self.saut_attente_te {
+            return 0;
+        }
+        let Some(attente) = self.attente_te else {
+            return 0;
+        };
+        let Some(tant_que_haut) = attente.boucle(self.cpu.regs.pc) else {
+            return 0;
+        };
+        self.avancer_dans_l_attente_te(tant_que_haut)
+    }
+
+    #[inline(never)]
+    fn avancer_dans_l_attente_te(&mut self, tant_que_haut: bool) -> u32 {
+        use crate::emulator::peripherals::gpio_port::{DATA, TE_PIN};
+        // La fonction a ete reconnue au chargement ; si la flash a ete reecrite
+        // depuis a cet endroit, ce n'est plus elle, et on interprete.
+        if !self
+            .attente_te_decalage
+            .is_some_and(|d| attente_te::correspond(&self.bus.flash.data, d))
+        {
+            return 0;
+        }
+        // Le raccourci suppose aussi que la broche lue est bien l'entree que le
+        // TE entretient. Sinon, la boucle s'execute telle quelle.
+        let port = &self.periph.port1;
+        if port.direction & (1 << TE_PIN) != 0
+            || port.periodique.map(|(broche, _)| broche) != Some(TE_PIN)
+        {
+            return 0;
+        }
+        self.cpu.laisser_passer_le_temps(
+            &mut self.periph,
+            |p| (p.port1.read_reg(DATA) & (1 << TE_PIN) != 0) == tant_que_haut,
+            PLAFOND_ATTENTE,
+        )
     }
 
     /// En veille profonde, sur le WFI, fait passer le temps au lieu
@@ -397,6 +478,9 @@ impl Machine {
         if let Some(result) = self.step_my_lab_card() {
             return result;
         }
+        if attentes {
+            self.actualiser_attente_te();
+        }
         if attentes && self.attente_possible() {
             let sautes = self.sauter_une_attente();
             if sautes != 0 {
@@ -498,6 +582,7 @@ impl Machine {
 
         let par_trame = self.instructions_per_frame;
         let mut executed = 0;
+        self.actualiser_attente_te();
         while executed < par_trame {
             let pc = self.cpu.regs.pc;
             if poses && self.breakpoints.contains(&pc) {
@@ -1040,6 +1125,10 @@ impl Machine {
             DisplayController::default()
         };
         self.reset();
+        // Cherchee dans l'image dechiffree. Les tetes de boucle sont placees
+        // au premier pas, une fois la base XIP connue.
+        self.attente_te_decalage = attente_te::chercher(&self.bus.flash.data);
+        self.attente_te = None;
         self.is_running = report.bootable;
         // L'afficheur n'est plus recopie depuis la SRAM : il recoit les trames
         // que le controleur de transferts lui pousse, comme sur la console.
