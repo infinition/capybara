@@ -13,6 +13,28 @@ pub use thumb32::Thumb32;
 use crate::emulator::mmu::MemoryBus;
 use crate::emulator::peripherals::Peripherals;
 
+/// Une instruction deja lue, retenue par `Cpu::executer_d_affilee`.
+///
+/// Le cache ne sert qu'a l'application de bureau : le portage embarque n'a
+/// pas de place pour lui et ne passe pas par la boucle rapide.
+#[cfg(not(feature = "embedded"))]
+#[derive(Clone, Copy)]
+struct Lue {
+    /// Adresse de l'instruction ; `u32::MAX`, impair, marque une place vide.
+    pc: u32,
+    w1: u16,
+    w2: u16,
+    longue: bool,
+}
+
+#[cfg(not(feature = "embedded"))]
+const VIDE: Lue = Lue { pc: u32::MAX, w1: 0, w2: 0, longue: false };
+
+/// Places du cache, indexees par les bits bas de l'adresse en demi mots. Le
+/// code chaud tient dans quelques kilo-octets.
+#[cfg(not(feature = "embedded"))]
+const TAILLE_CACHE: usize = 1 << 14;
+
 pub struct Cpu {
     pub regs: Registers,
     pub nvic: Nvic,
@@ -30,6 +52,13 @@ pub struct Cpu {
     /// Vrai des qu'un entretien des peripheriques a eu lieu, voir
     /// `executer_d_affilee`.
     pub(crate) entretien_fait: bool,
+    /// Instructions deja lues, pour ne pas refaire la lecture et la mesure de
+    /// longueur a chaque passage. Valables tant que `cle_cache` (version de la
+    /// PRAM, revision de la flash, base XIP) n'a pas change.
+    #[cfg(not(feature = "embedded"))]
+    cache: Box<[Lue]>,
+    #[cfg(not(feature = "embedded"))]
+    cle_cache: (u64, u64, u32),
 }
 
 impl Default for Cpu {
@@ -47,6 +76,10 @@ impl Cpu {
             is_halted: false,
             cycles_en_attente: 0,
             entretien_fait: false,
+            #[cfg(not(feature = "embedded"))]
+            cache: vec![VIDE; TAILLE_CACHE].into_boxed_slice(),
+            #[cfg(not(feature = "embedded"))]
+            cle_cache: (u64::MAX, u64::MAX, u32::MAX),
         }
     }
 
@@ -160,6 +193,20 @@ impl Cpu {
         };
 
         let is_32 = Self::est_longue(w1);
+        self.executer_mots(bus, periph, w1, w2_lu, is_32)
+    }
+
+    /// Execute l'instruction dont les demi mots viennent d'etre lus en `pc`
+    /// (le PC n'a pas encore avance).
+    #[inline(always)]
+    fn executer_mots(
+        &mut self,
+        bus: &mut MemoryBus,
+        periph: &mut Peripherals,
+        w1: u16,
+        w2_lu: u16,
+        is_32: bool,
+    ) -> StepResult {
         let w2 = if is_32 {
             self.regs.pc = self.regs.pc.wrapping_add(4);
             w2_lu
@@ -243,6 +290,15 @@ impl Cpu {
         let mut n = 0;
         bus.acces_peripherique = false;
         self.entretien_fait = false;
+        // Une ecriture dans une memoire de code arrete la suite precedente :
+        // il suffit donc de verifier la cle ici, une fois par suite.
+        #[cfg(not(feature = "embedded"))]
+        let cle = (bus.pram.version, bus.flash.revision, periph.xip.base);
+        #[cfg(not(feature = "embedded"))]
+        if cle != self.cle_cache {
+            self.cache.fill(VIDE);
+            self.cle_cache = cle;
+        }
         while n < budget {
             let pc = self.regs.pc;
             if pc >= 0xFFFF_FFF0 || pc == 0 || guettes.contains(&pc) {
@@ -251,7 +307,7 @@ impl Cpu {
             if self.nvic.en_attente && self.regs.mode == Mode::Thread && self.regs.primask == 0 {
                 break;
             }
-            match self.executer_instruction(bus, periph, pc) {
+            match self.executer_en_cache(bus, periph, pc) {
                 StepResult::Ok(_) => n += 1,
                 autre => return (n, Some((autre, pc))),
             }
@@ -260,6 +316,41 @@ impl Cpu {
             }
         }
         (n, None)
+    }
+
+    /// Execute l'instruction en `pc`, en reprenant ses demi mots du cache
+    /// quand ils y sont.
+    #[cfg(not(feature = "embedded"))]
+    #[inline(always)]
+    fn executer_en_cache(&mut self, bus: &mut MemoryBus, periph: &mut Peripherals, pc: u32) -> StepResult {
+        let i = (pc >> 1) as usize & (TAILLE_CACHE - 1);
+        let lue = self.cache[i];
+        if lue.pc == pc {
+            bus.current_pc = pc;
+            self.executer_mots(bus, periph, lue.w1, lue.w2, lue.longue)
+        } else if let Some((w1, w2)) = bus.fetch_pair(pc, periph) {
+            let longue = Self::est_longue(w1);
+            self.cache[i] = Lue { pc, w1, w2, longue };
+            bus.current_pc = pc;
+            self.executer_mots(bus, periph, w1, w2, longue)
+        } else {
+            // Hors des deux memoires de code : chemin general, sans cache.
+            self.executer_instruction(bus, periph, pc)
+        }
+    }
+
+    /// Sans cache dans le portage embarque : la lecture habituelle.
+    #[cfg(feature = "embedded")]
+    #[inline(always)]
+    fn executer_en_cache(&mut self, bus: &mut MemoryBus, periph: &mut Peripherals, pc: u32) -> StepResult {
+        self.executer_instruction(bus, periph, pc)
+    }
+
+    /// Vide le cache d'instructions lues, pour un etat restaure ou un autre
+    /// dump : la flash peut y changer sans que sa revision avance.
+    #[cfg(not(feature = "embedded"))]
+    pub(crate) fn oublier_le_cache(&mut self) {
+        self.cle_cache = (u64::MAX, u64::MAX, u32::MAX);
     }
 
     /// Vrai pour le premier demi mot d'une instruction de 32 bits.

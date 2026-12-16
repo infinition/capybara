@@ -2384,3 +2384,93 @@ fn le_pas_a_pas_du_debogueur_n_avance_pas_le_temps_sur_le_wfi_de_veille() {
     assert_eq!(m.cpu.regs.pc, 0x102, "step must execute the WFI");
     assert!(m.cpu.cycles - avant < 16, "step advanced {} cycles", m.cpu.cycles - avant);
 }
+
+/// Programme qui se reecrit : l'instruction en `+0x10` vaut d'abord
+/// `adds r4, #1`, puis, au second tour, le programme y range
+/// `adds r4, #16` (r2) a l'adresse r1 avant de l'executer de nouveau. Au
+/// troisieme tour il s'arrete sur place. r4 finit a 17 si l'instruction
+/// reecrite est bien relue, a 2 si un cache l'a gardee.
+const PROGRAMME_QUI_SE_REECRIT: [u16; 11] = [
+    0x3501, // adds r5, #1
+    0x2D03, // cmp r5, #3
+    0xD006, // beq +0x14 (arret)
+    0x2D02, // cmp r5, #2
+    0xD100, // bne +0x0C
+    0x800A, // strh r2, [r1]
+    0xE000, // +0x0C : b +0x10
+    0xBF00, // nop
+    0x3401, // +0x10 : adds r4, #1, reecrite en adds r4, #16
+    0xE7F5, // b +0x00
+    0xE7FE, // +0x14 : b .
+];
+
+fn poser_mots(dest: &mut [u8], mots: &[u16]) {
+    for (i, mot) in mots.iter().enumerate() {
+        dest[2 * i..2 * i + 2].copy_from_slice(&mot.to_le_bytes());
+    }
+}
+
+/// Fait tourner quelques appels de run_frame, d'une suite d'instructions a
+/// la fois ou instruction par instruction, et rend (r4, cycles).
+fn faire_tourner(m: &mut Machine, d_affilee: bool, trames: usize) -> (u32, u64) {
+    m.d_affilee = d_affilee;
+    m.is_running = true;
+    for _ in 0..trames {
+        assert!(matches!(m.run_frame(), capybara::emulator::StepResult::Ok(_)));
+    }
+    (m.cpu.regs.get_reg(4), m.cpu.cycles)
+}
+
+#[test]
+fn le_cache_d_instructions_relit_le_code_reecrit_en_pram() {
+    let mut resultats = Vec::new();
+    for d_affilee in [false, true] {
+        let mut m = Machine::new();
+        poser_mots(&mut m.bus.pram.data[0x100..], &PROGRAMME_QUI_SE_REECRIT);
+        m.cpu.regs.pc = 0x100;
+        m.cpu.regs.primask = 1;
+        m.cpu.regs.set_reg(1, 0x110);
+        m.cpu.regs.set_reg(2, 0x3410);
+        resultats.push(faire_tourner(&mut m, d_affilee, 2));
+    }
+    assert_eq!(resultats[0].0, 17, "one instruction at a time");
+    assert_eq!(resultats[1], resultats[0], "the fast loop must see the rewritten instruction");
+}
+
+#[test]
+fn le_cache_d_instructions_relit_le_code_reecrit_dans_la_fenetre_xip() {
+    let mut resultats = Vec::new();
+    for d_affilee in [false, true] {
+        let mut m = Machine::new();
+        let base = m.periph.xip.flash_offset(0x100);
+        poser_mots(&mut m.bus.flash.data[base..], &PROGRAMME_QUI_SE_REECRIT);
+        m.cpu.regs.pc = 0x1000_0100;
+        m.cpu.regs.primask = 1;
+        m.cpu.regs.set_reg(1, 0x1000_0110);
+        m.cpu.regs.set_reg(2, 0x3410);
+        resultats.push(faire_tourner(&mut m, d_affilee, 2));
+    }
+    assert_eq!(resultats[0].0, 17, "one instruction at a time");
+    assert_eq!(resultats[1], resultats[0], "the fast loop must see the rewritten instruction");
+}
+
+#[test]
+fn le_cache_d_instructions_suit_un_changement_de_base_xip() {
+    // Deux boucles a deux endroits de la flash ; entre deux trames, la
+    // fenetre XIP passe de l'une a l'autre sous la meme adresse.
+    let mut resultats = Vec::new();
+    for d_affilee in [false, true] {
+        let mut m = Machine::new();
+        let premiere = m.periph.xip.flash_offset(0x100);
+        poser_mots(&mut m.bus.flash.data[premiere..], &[0x3401, 0xE7FD]); // adds r4, #1 ; b .-2
+        poser_mots(&mut m.bus.flash.data[premiere + 0x1_0000..], &[0x3410, 0xE7FD]); // adds r4, #16 ; b .-2
+        m.cpu.regs.pc = 0x1000_0100;
+        m.cpu.regs.primask = 1;
+        let (avant, _) = faire_tourner(&mut m, d_affilee, 1);
+        m.periph.xip.base += 0x1_0000;
+        let (apres, cycles) = faire_tourner(&mut m, d_affilee, 1);
+        assert!(apres - avant >= 16 * 100, "the second loop must run after the remap");
+        resultats.push((apres, cycles));
+    }
+    assert_eq!(resultats[1], resultats[0]);
+}

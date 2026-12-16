@@ -121,6 +121,8 @@ impl Sauvegarde {
             machine.bus.flash.data[debut..fin].copy_from_slice(&contenu[..(fin - debut)]);
             machine.bus.flash.pages_salies.insert(page);
         }
+        // La flash vient de changer sans que sa revision avance.
+        machine.cpu.oublier_le_cache();
         self.remettre_l_horloge(machine);
     }
 
