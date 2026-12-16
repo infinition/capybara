@@ -333,6 +333,10 @@ pub struct MemoryBus {
     pub sram: InternalSram,
     pub boot_rom: BootRom,
     pub mmio_trace: MmioTrace,
+    /// Vrai des qu'un acces a touche un peripherique ou le NVIC. Le coeur le
+    /// remet a faux avant une suite d'instructions et la lui fait interrompre
+    /// des qu'il passe a vrai, voir `Cpu::executer_d_affilee`.
+    pub acces_peripherique: bool,
 }
 
 impl Default for MemoryBus {
@@ -344,6 +348,7 @@ impl Default for MemoryBus {
             sram: InternalSram::default(),
             boot_rom: BootRom::default(),
             mmio_trace: MmioTrace::default(),
+            acces_peripherique: false,
         }
     }
 }
@@ -386,6 +391,7 @@ impl MemoryBus {
                 self.flash.read_u8((addr - map::FLASH_BASE) as usize)
             }
             0xE000_E000..=0xE000_EFFF => {
+                self.acces_peripherique = true;
                 let val = nvic.read_reg(addr & !3);
                 ((val >> ((addr & 3) * 8)) & 0xFF) as u8
             }
@@ -445,6 +451,7 @@ impl MemoryBus {
                 self.flash.write_u8((addr - map::FLASH_BASE) as usize, val)
             }
             0xE000_E000..=0xE000_EFFF => {
+                self.acces_peripherique = true;
                 let aligned = addr & !3;
                 let mut current = nvic.read_reg(aligned);
                 let shift = (addr & 3) * 8;
@@ -599,7 +606,10 @@ impl MemoryBus {
         // de ce que fait deja write_u32.
         match addr {
             0x4000_0000..=0x4FFF_FFFF => return self.read_mmio_u32(addr & !3, periph),
-            0xE000_E000..=0xE000_EFFF => return nvic.read_reg(addr & !3),
+            0xE000_E000..=0xE000_EFFF => {
+                self.acces_peripherique = true;
+                return nvic.read_reg(addr & !3);
+            }
             _ => {}
         }
         let b0 = self.read_u8(addr, periph, nvic) as u32;
@@ -633,7 +643,10 @@ impl MemoryBus {
         }
         match addr {
             0x4000_0000..=0x4FFF_FFFF => self.write_mmio_u32(addr, val, periph),
-            0xE000_E000..=0xE000_EFFF => nvic.write_reg(addr, val),
+            0xE000_E000..=0xE000_EFFF => {
+                self.acces_peripherique = true;
+                nvic.write_reg(addr, val)
+            }
             _ => {
                 self.write_u8(addr, (val & 0xFF) as u8, periph, nvic);
                 self.write_u8(addr + 1, ((val >> 8) & 0xFF) as u8, periph, nvic);
@@ -822,6 +835,7 @@ impl MemoryBus {
     }
 
     fn read_mmio_u32(&mut self, addr: u32, p: &mut Peripherals) -> u32 {
+        self.acces_peripherique = true;
         let pc = self.current_pc;
         let valeur = self.lire_mmio(addr, p);
         // La valeur rendue n'est connue qu'apres le dispatch : journaliser avant
@@ -886,6 +900,7 @@ impl MemoryBus {
     }
 
     fn write_mmio_u32(&mut self, addr: u32, val: u32, p: &mut Peripherals) {
+        self.acces_peripherique = true;
         let pc = self.current_pc;
         self.mmio_trace.record_any_write(addr, val, pc);
         let page = addr & !0xFFF;
