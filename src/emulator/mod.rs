@@ -100,7 +100,25 @@ pub struct Machine {
     /// suppose de savoir quelle entree on a trouvee, ce qu'on ignore, et
     /// balayer a l'aveugle autour d'elle manquait le tableau une fois sur deux.
     pub voix: Vec<u32>,
+    /// Laisser passer le temps sur le WFI de la veille profonde, voir
+    /// `sauter_veille_profonde`. Vrai par defaut ; la variable d'environnement
+    /// `CAPYBARA_SANS_SAUT_VEILLE` le coupe, pour comparer avec
+    /// l'interpretation complete.
+    pub saut_veille: bool,
+    /// WFI de la veille deja depasse une fois depuis l'endormissement, voir
+    /// `avancer_dans_la_veille`.
+    pub(crate) veille_wfi_vu: Option<u32>,
 }
+
+/// Plus longue avance d'un seul pas dans une attente reconnue, en cycles.
+///
+/// Avancer par petites tranches laisse l'interface et le lien serie servis
+/// aussi souvent qu'en interpretation, pour un cout negligeable : une tranche
+/// ne coute qu'une quinzaine d'entretiens de peripheriques.
+const PLAFOND_ATTENTE: u32 = 4096;
+
+/// Encodage Thumb de WFI.
+const WFI: u16 = 0xBF30;
 
 impl Default for Machine {
     fn default() -> Self {
@@ -141,7 +159,96 @@ impl Machine {
             anneau_appels: vec![0; 256],
             curseur_anneau: 0,
             dernier_lr: 0,
+            saut_veille: std::env::var_os("CAPYBARA_SANS_SAUT_VEILLE").is_none(),
+            veille_wfi_vu: None,
         }
+    }
+
+    /// Vrai quand une attente reconnue est possible : seulement alors
+    /// `sauter_une_attente` vaut d'etre appelee.
+    ///
+    /// Ce test a lieu avant chaque instruction, et il doit rester aussi
+    /// petit : quelques comparaisons, rien a lire en memoire. Le crochet
+    /// entier, deplie dans la boucle de `run_frame`, la ralentissait de 17 %
+    /// en jeu eveille, alors qu'il n'y faisait rien.
+    #[inline(always)]
+    fn attente_possible(&self) -> bool {
+        self.periph.snsys.power_down_requested
+            || self.periph.pmu.deep_sleep_active
+            || self.veille_wfi_vu.is_some()
+    }
+
+    /// Si le coeur attend, d'une facon reconnue, un evenement qu'aucune de
+    /// ses instructions ne peut hater, fait passer le temps au lieu
+    /// d'executer. Rend les cycles ecoules, zero s'il faut interpreter.
+    ///
+    /// C'est le seul point d'entree de ces raccourcis : `run_frame` l'appelle
+    /// avant une instruction quand `attente_possible` est vrai,
+    /// `step_ou_attendre` aussi. Chaque attente reconnue est une fonction qui
+    /// rend zero hors de son cas ; l'avance elle-meme passe par
+    /// `Cpu::laisser_passer_le_temps`, qui s'arrete sur tout ce qui ferait
+    /// sortir la puce de l'attente. `step` n'y passe pas : le pas a pas du
+    /// debogueur reste d'une instruction exacte.
+    #[cold]
+    #[inline(never)]
+    fn sauter_une_attente(&mut self) -> u32 {
+        self.sauter_veille_profonde()
+    }
+
+    /// En veille profonde, sur le WFI, fait passer le temps au lieu
+    /// d'executer. Rend les cycles ecoules, zero s'il faut interpreter.
+    ///
+    /// Pour dormir, le firmware demande la mise hors tension (bit 0 de
+    /// `0x45000300`) puis execute WFI, dans une boucle qui recommence apres
+    /// chaque reveil : sur Jade Forest, de `0x000023D0` a `0x00002432`. Sur la
+    /// puce, le coeur s'arrete la ; seuls l'alarme du RTC ou un bouton le
+    /// reveillent, par une remise a zero. Ici WFI ne fait rien, et la boucle
+    /// tournait sans fin : le temps de la console n'avancait qu'au rythme ou
+    /// l'interpreteur la parcourait, moins de la moitie du temps reel sur une
+    /// machine modeste.
+    ///
+    /// Le premier passage sur le WFI est interprete, et la boucle fait un tour
+    /// complet : apres le WFI elle efface les attentes et pose `0xE0` dans
+    /// `0x45000200`, dont le bit 7 met le RTC en marche. Une console endormie
+    /// pendant son reglage de date, RTC arrete, le redemarre ainsi. Apres ce
+    /// tour, les ecritures repetees ne changent plus rien (les memes bits
+    /// poses, les memes attentes effacees) : les sauter ne change que le cout.
+    ///
+    /// L'avance s'arrete sur la demande de reveil, et sur toute interruption
+    /// devenue prenable, qui ferait sur la puce comme ici sortir du WFI.
+    #[inline(always)]
+    fn sauter_veille_profonde(&mut self) -> u32 {
+        // Les deux drapeaux d'abord : ils ne coutent rien, et la lecture de
+        // l'instruction n'a lieu qu'en veille.
+        if !self.saut_veille
+            || !(self.periph.snsys.power_down_requested || self.periph.pmu.deep_sleep_active)
+        {
+            // Eveillee : le prochain endormissement refera son premier tour.
+            if self.veille_wfi_vu.is_some() {
+                self.veille_wfi_vu = None;
+            }
+            return 0;
+        }
+        self.avancer_dans_la_veille()
+    }
+
+    #[inline(never)]
+    fn avancer_dans_la_veille(&mut self) -> u32 {
+        let pc = self.cpu.regs.pc;
+        let instruction = self.bus.fetch_pair(pc, &self.periph).map(|(w, _)| w);
+        if instruction != Some(WFI) {
+            return 0;
+        }
+        // Premier passage : on interprete, pour que la boucle fasse son tour.
+        if self.veille_wfi_vu != Some(pc) {
+            self.veille_wfi_vu = Some(pc);
+            return 0;
+        }
+        self.cpu.laisser_passer_le_temps(
+            &mut self.periph,
+            |p| !p.snsys.reveil_demande,
+            PLAFOND_ATTENTE,
+        )
     }
 
     /// Vrai quand le jeu a ecrit dans sa flash depuis la derniere copie sur le
@@ -269,7 +376,19 @@ impl Machine {
         Some(StepResult::Ok(12))
     }
 
+    /// Une instruction exacte, comme le pas a pas du debogueur l'attend : les
+    /// attentes reconnues sont interpretees, voir `sauter_une_attente`.
     pub fn step(&mut self) -> StepResult {
+        self.pas(false)
+    }
+
+    /// Comme `step`, mais une attente reconnue passe d'un coup, comme dans
+    /// `run_frame` : pour les outils et les tests qui avancent pas a pas.
+    pub fn step_ou_attendre(&mut self) -> StepResult {
+        self.pas(true)
+    }
+
+    fn pas(&mut self, attentes: bool) -> StepResult {
         // Meme raison que dans run_frame : le drapeau est teste ici, l'appel
         // n'a lieu que le jour ou il y a vraiment un reveil a appliquer.
         if self.periph.snsys.reveil_demande && self.reveil_materiel() {
@@ -277,6 +396,12 @@ impl Machine {
         }
         if let Some(result) = self.step_my_lab_card() {
             return result;
+        }
+        if attentes && self.attente_possible() {
+            let sautes = self.sauter_une_attente();
+            if sautes != 0 {
+                return StepResult::Ok(sautes);
+            }
         }
         self.cpu.step(&mut self.bus, &mut self.periph)
     }
@@ -402,6 +527,17 @@ impl Machine {
             if self.my_lab_card.is_some() && self.step_my_lab_card().is_some() {
                 executed += 1;
                 continue;
+            }
+            // Le temps passe dans une attente compte comme les instructions
+            // qu'il remplace, a deux cycles l'une : une trame de run_frame
+            // couvre ainsi le meme temps de console qu'avant, et l'interface
+            // comme le lien serie restent servis au meme rythme.
+            if self.attente_possible() {
+                let sautes = self.sauter_une_attente();
+                if sautes != 0 {
+                    executed += (sautes / 2).max(1);
+                    continue;
+                }
             }
             let lien_ouvert =
                 self.diagnostic_uart_actif && self.periph.uart.ctrl & 0x41 == 0x41;
