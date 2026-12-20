@@ -15,6 +15,7 @@ mod touches;
 mod tray;
 mod ui;
 mod web;
+mod window_position;
 
 use app::TamagotchiApp;
 use eframe::egui;
@@ -67,6 +68,12 @@ fn main() -> eframe::Result<()> {
         .with_decorations(false)
         .with_has_shadow(false)
         .with_resizable(true);
+
+    // Restore saved window position
+    if let Some(position) = window_position::load() {
+        fenetre = fenetre.with_position(position);
+    }
+
     if let Some(icone) = icone() {
         fenetre = fenetre.with_icon(icone);
     }
