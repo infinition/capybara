@@ -10,14 +10,15 @@ repository = "https://github.com/infinition/capybara"
 # Moteur wgpu et non glow. Sur Windows, le compositeur du bureau ignore la
 # couche alpha des fenetres OpenGL : la fenetre du mode jeu restait sur fond
 # noir au lieu d'etre decoupee. wgpu passe par Direct3D et compose correctement.
-eframe = { version = "0.29", default-features = false, features = [
+eframe = { version = "0.32.3", default-features = false, features = [
     "accesskit",
     "default_fonts",
     "wgpu",
     "wayland",
     "x11",
 ] }
-egui = "0.29"
+egui = "0.32.3"
+wgpu = { version = "25.0.2", features = ["metal"] }
 rodio = "0.19"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

@@ -432,7 +432,11 @@ pub fn composer(
             pixels[y * cote + x] = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a);
         }
     }
-    egui::ColorImage { size: [cote, cote], pixels }
+    egui::ColorImage {
+        size: [cote, cote],
+        source_size: egui::vec2(cote as f32, cote as f32),
+        pixels,
+    }
 }
 
 /// Lit une image a une position du repere de la coque, cadrage applique.
