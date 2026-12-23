@@ -197,6 +197,14 @@ impl Cpu {
         }
     }
 
+    /// Oublie les cycles pas encore distribues aux peripheriques. Un etat
+    /// restaure ne les contient pas : sans cela, la meme restauration donnait
+    /// un coeur different selon la machine qui la recevait.
+    #[cfg(not(feature = "embedded"))]
+    pub(crate) fn oublier_cycles_en_attente(&mut self) {
+        self.cycles_en_attente = 0;
+    }
+
     /// Vrai pour le premier demi mot d'une instruction de 32 bits.
     #[inline(always)]
     fn est_longue(w: u16) -> bool {
