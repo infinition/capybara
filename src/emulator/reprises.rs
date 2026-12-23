@@ -108,18 +108,32 @@ fn age_maximal() -> Duration {
     Duration::hours(12)
 }
 
-/// Ecart minimal entre deux points gardes, selon leur age.
+/// Case d'un point, selon son age : de deux points de la meme case, seul le
+/// plus ancien reste.
 ///
-/// Le passe proche vaut d'etre fin, le passe lointain non : on garde tout a la
-/// minute sur le dernier quart d'heure, puis on espace.
-fn pas_minimal(age: Duration) -> Duration {
-    if age < Duration::minutes(15) {
-        Duration::seconds(55)
+/// Le passe proche vaut d'etre fin, le passe lointain non : rien n'est
+/// regroupe sur le dernier quart d'heure, puis les points tombent dans des
+/// cases de cinq minutes jusqu'a l'heure, de trente minutes au dela. Les cases
+/// sont calees sur l'horloge et non sur les points : un point qui est le plus
+/// ancien de sa case le reste, et chaque elagage garde ce que le precedent
+/// avait garde. Les cases de trente minutes rassemblent chacune six cases de
+/// cinq : le point garde au passage de l'heure etait deja le premier de la
+/// sienne.
+fn case(quand: DateTime<Local>, age: Duration) -> Option<(i64, i64)> {
+    let largeur = if age < Duration::minutes(15) {
+        return None;
     } else if age < Duration::hours(1) {
-        Duration::minutes(5)
+        5 * 60
     } else {
-        Duration::minutes(30)
-    }
+        30 * 60
+    };
+    Some((largeur, quand.timestamp().div_euclid(largeur)))
+}
+
+/// Ecart minimal entre deux points gardes du dernier quart d'heure. Une prise
+/// faite a la main juste apres une prise reguliere la remplace.
+fn pas_minimal() -> Duration {
+    Duration::seconds(55)
 }
 
 impl Default for Journal {
@@ -267,33 +281,15 @@ impl Journal {
 
     /// Espace les points selon leur age, et efface ceux qui tombent.
     fn elaguer(&mut self, dossier: &Path) {
-        let maintenant = Local::now();
-        let mut gardes: Vec<PointDeReprise> = Vec::new();
-        let mut jetes: Vec<PointDeReprise> = Vec::new();
-        // Du plus recent au plus ancien : chaque point garde doit etre assez
-        // loin du precedent pour l'age auquel il se trouve.
-        let mut precedent: Option<DateTime<Local>> = None;
-        for point in self.points.iter().rev() {
-            let age = maintenant.signed_duration_since(point.quand);
-            if age > age_maximal() {
-                jetes.push(point.clone());
-                continue;
-            }
-            let assez_loin = match precedent {
-                None => true,
-                Some(p) => p.signed_duration_since(point.quand) >= pas_minimal(age),
-            };
-            if assez_loin {
-                precedent = Some(point.quand);
-                gardes.push(point.clone());
+        let garder = a_garder(&self.points, Local::now());
+        let mut gardes = Vec::with_capacity(self.points.len());
+        for (point, garde) in self.points.drain(..).zip(garder) {
+            if garde {
+                gardes.push(point);
             } else {
-                jetes.push(point.clone());
+                let _ = std::fs::remove_file(dossier.join(&point.fichier));
             }
         }
-        for point in jetes {
-            let _ = std::fs::remove_file(dossier.join(&point.fichier));
-        }
-        gardes.reverse();
         self.points = gardes;
     }
 
@@ -301,5 +297,100 @@ impl Journal {
         if let Ok(texte) = serde_json::to_string_pretty(&self.points) {
             let _ = std::fs::write(dossier.join("index.json"), texte);
         }
+    }
+}
+
+/// Dit, pour chaque point, s'il survit a l'elagage fait a l'heure `maintenant`.
+///
+/// Les points sont ranges du plus ancien au plus recent.
+fn a_garder(points: &[PointDeReprise], maintenant: DateTime<Local>) -> Vec<bool> {
+    let mut garder = vec![false; points.len()];
+    // Les points plus vieux qu'un quart d'heure, du plus ancien au plus
+    // recent : le premier de chaque case reste.
+    let mut derniere_case = None;
+    for (i, point) in points.iter().enumerate() {
+        let age = maintenant.signed_duration_since(point.quand);
+        if age > age_maximal() {
+            continue;
+        }
+        let Some(case) = case(point.quand, age) else {
+            continue;
+        };
+        if derniere_case != Some(case) {
+            derniere_case = Some(case);
+            garder[i] = true;
+        }
+    }
+    // Le dernier quart d'heure, du plus recent au plus ancien : chaque point
+    // garde doit etre assez loin du precedent.
+    let mut precedent: Option<DateTime<Local>> = None;
+    for (i, point) in points.iter().enumerate().rev() {
+        let age = maintenant.signed_duration_since(point.quand);
+        if case(point.quand, age).is_some() {
+            break;
+        }
+        let assez_loin = match precedent {
+            None => true,
+            Some(p) => p.signed_duration_since(point.quand) >= pas_minimal(),
+        };
+        if assez_loin {
+            precedent = Some(point.quand);
+            garder[i] = true;
+        }
+    }
+    garder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn point(quand: DateTime<Local>) -> PointDeReprise {
+        PointDeReprise { quand, cycles: 0, fichier: String::new() }
+    }
+
+    /// Fait tourner le journal comme `suivre` : un point par minute, elague a
+    /// chaque prise. Rend les points restants au bout de `minutes`.
+    fn journal_apres(minutes: i64) -> (DateTime<Local>, Vec<DateTime<Local>>) {
+        let debut = Local.with_ymd_and_hms(2026, 3, 2, 8, 0, 0).unwrap();
+        let mut points: Vec<PointDeReprise> = Vec::new();
+        let mut maintenant = debut;
+        for minute in 0..=minutes {
+            maintenant = debut + Duration::minutes(minute);
+            points.push(point(maintenant));
+            let garder = a_garder(&points, maintenant);
+            points = points.into_iter().zip(garder).filter(|(_, g)| *g).map(|(p, _)| p).collect();
+        }
+        (maintenant, points.into_iter().map(|p| p.quand).collect())
+    }
+
+    #[test]
+    fn une_longue_partie_garde_un_point_par_demi_heure_au_dela_de_l_heure() {
+        let (maintenant, points) = journal_apres(9 * 60);
+        let ages: Vec<i64> =
+            points.iter().map(|q| maintenant.signed_duration_since(*q).num_minutes()).collect();
+        eprintln!("{} points, ages en minutes : {:?}", ages.len(), ages);
+
+        // Le dernier quart d'heure, minute par minute.
+        assert!(ages.iter().filter(|&&a| a < 15).count() >= 14, "{ages:?}");
+        // Jamais plus de cinq minutes de trou entre un quart d'heure et une
+        // heure, ni plus d'une demi heure au dela.
+        for paire in ages.windows(2) {
+            let (ancien, recent) = (paire[0], paire[1]);
+            let trou = ancien - recent;
+            let permis = if ancien <= 60 { 5 } else { 30 };
+            assert!(trou <= permis, "{trou} min between {ancien} and {recent} min ago: {ages:?}");
+        }
+        // Et le plus ancien point remonte bien au debut de la partie.
+        assert!(ages[0] >= 9 * 60 - 30, "{ages:?}");
+    }
+
+    #[test]
+    fn un_point_de_plus_de_douze_heures_est_efface() {
+        let (maintenant, points) = journal_apres(14 * 60);
+        let plus_vieux = maintenant.signed_duration_since(points[0]);
+        assert!(plus_vieux <= age_maximal(), "{} min", plus_vieux.num_minutes());
+        assert!(plus_vieux > age_maximal() - Duration::minutes(31), "{} min", plus_vieux.num_minutes());
     }
 }
