@@ -117,6 +117,10 @@ pub struct Machine {
     attente_te_decalage: Option<usize>,
     /// Ses tetes de boucle, pour la base XIP courante.
     attente_te: Option<attente_te::AttenteTe>,
+    /// Laisser `run_frame` executer des suites d'instructions sans les
+    /// controles de chaque pas, voir `Cpu::executer_d_affilee`. Vrai par
+    /// defaut ; `CAPYBARA_PAS_A_PAS` le coupe.
+    pub d_affilee: bool,
 }
 
 /// Plus longue avance d'un seul pas dans une attente reconnue, en cycles.
@@ -173,6 +177,7 @@ impl Machine {
             saut_attente_te: std::env::var_os("CAPYBARA_SANS_SAUT_TE").is_none(),
             attente_te_decalage: None,
             attente_te: None,
+            d_affilee: std::env::var_os("CAPYBARA_PAS_A_PAS").is_none(),
         }
     }
 
@@ -583,7 +588,68 @@ impl Machine {
         let par_trame = self.instructions_per_frame;
         let mut executed = 0;
         self.actualiser_attente_te();
+        // Les suites d'instructions sans controle ne servent que hors des cas
+        // qui demandent de regarder chaque pas : points d'arret, carte MyLab,
+        // diagnostic du lien serie. `CAPYBARA_PAS_A_PAS` les coupe, pour
+        // comparer avec le chemin d'une instruction a la fois.
+        let d_affilee =
+            self.d_affilee && !poses && self.my_lab_card.is_none() && !self.diagnostic_uart_actif;
+        // Adresses ou la boucle doit reprendre la main : la sortie console, et
+        // les tetes de boucle de l'attente du TE.
+        let mut guettes = [Self::SORTIE_CONSOLE, u32::MAX, u32::MAX, u32::MAX];
+        if let Some(a) = self.attente_te {
+            guettes[1] = a.tete_tant_que_haut;
+            guettes[2] = a.tetes_tant_que_bas[0];
+            guettes[3] = a.tetes_tant_que_bas[1];
+        }
         while executed < par_trame {
+            if d_affilee
+                && !self.periph.snsys.reveil_demande
+                && !self.cpu.nvic.reset_requested
+                && !self.cpu.is_halted
+                && !self.attente_possible()
+            {
+                let (n, fin) = self.cpu.executer_d_affilee(
+                    &mut self.bus,
+                    &mut self.periph,
+                    par_trame - executed,
+                    &guettes,
+                );
+                executed += n;
+                match fin {
+                    None => {
+                        // Meme releve qu'apres un pas : la derniere instruction
+                        // est peut-etre celle qui a emis le refus.
+                        if n != 0 && self.periph.uart.refus_emis {
+                            self.periph.uart.refus_emis = false;
+                            if self.trace_refus.is_none() {
+                                self.trace_refus = Some(self.relever_le_refus());
+                            }
+                        }
+                        if n != 0 {
+                            continue;
+                        }
+                        // Rien d'execute : l'instruction suivante demande le
+                        // chemin complet, ci-dessous.
+                    }
+                    Some((StepResult::Breakpoint, pc)) => {
+                        self.is_running = false;
+                        self.last_stop = Some(StopReason::Breakpoint(pc));
+                        return StepResult::Breakpoint;
+                    }
+                    Some((StepResult::Halt, pc)) => {
+                        self.is_running = false;
+                        self.last_stop = Some(StopReason::Halted(pc));
+                        return StepResult::Halt;
+                    }
+                    Some((StepResult::Undefined(op), pc)) => {
+                        self.is_running = false;
+                        self.last_stop = Some(StopReason::Undefined { pc, opcode: op as u32 });
+                        return StepResult::Undefined(op);
+                    }
+                    Some((StepResult::Ok(_), _)) => unreachable!(),
+                }
+            }
             let pc = self.cpu.regs.pc;
             if poses && self.breakpoints.contains(&pc) {
                 self.is_running = false;
@@ -1088,6 +1154,7 @@ impl Machine {
     pub fn load_firmware_file<P: AsRef<Path>>(&mut self, path: P) -> Result<LoadReport, String> {
         let p = path.as_ref();
         let report = FirmwareLoader::load_flash_dump(&mut self.bus, p, self.device_key)?;
+        self.cpu.oublier_le_cache();
 
         self.firmware_path = Some(p.to_string_lossy().to_string());
         // Le firmware peut relire la cle dans les fusibles, comme sur la puce.

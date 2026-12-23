@@ -125,6 +125,7 @@ impl Machine {
         self.cpu.regs = etat.regs.clone();
         self.cpu.nvic = etat.nvic.clone();
         self.cpu.cycles = etat.cycles;
+        self.cpu.oublier_le_cache();
         self.cpu.is_halted = etat.is_halted;
         self.periph = etat.periph.clone();
         self.console.clone_from(&etat.console);
