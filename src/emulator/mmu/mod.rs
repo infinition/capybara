@@ -420,8 +420,15 @@ impl MemoryBus {
             return;
         }
         match addr {
-            map::PRAM_BASE..=map::PRAM_END => self.pram.write_u8(addr as usize, val),
+            // Une ecriture dans une memoire de code peut changer une
+            // instruction deja decodee : la suite d'instructions en cours
+            // s'arrete, et la suivante revalide le cache du coeur.
+            map::PRAM_BASE..=map::PRAM_END => {
+                self.acces_peripherique = true;
+                self.pram.write_u8(addr as usize, val)
+            }
             map::ICACHE_BASE..=map::ICACHE_END => {
+                self.acces_peripherique = true;
                 let off = periph.xip.flash_offset(addr - map::ICACHE_BASE);
                 self.flash.write_u8(off, val)
             }
@@ -448,6 +455,7 @@ impl MemoryBus {
                 self.write_mmio_u32(aligned, current, periph);
             }
             map::FLASH_BASE..=map::FLASH_END => {
+                self.acces_peripherique = true;
                 self.flash.write_u8((addr - map::FLASH_BASE) as usize, val)
             }
             0xE000_E000..=0xE000_EFFF => {
@@ -768,7 +776,10 @@ impl MemoryBus {
     /// Ecriture d'un octet en memoire vive, sans passer par le decodage MMIO.
     fn ecrire_octet_brut(&mut self, addr: u32, val: u8, _p: &mut Peripherals, _nvic: &Nvic) {
         match addr {
-            map::PRAM_BASE..=map::PRAM_END => self.pram.write_u8(addr as usize, val),
+            map::PRAM_BASE..=map::PRAM_END => {
+                self.acces_peripherique = true;
+                self.pram.write_u8(addr as usize, val)
+            }
             map::SRAM_BASE..=map::SRAM_END => {
                 self.sram.write_u8((addr - map::SRAM_BASE) as usize, val)
             }

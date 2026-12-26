@@ -1154,6 +1154,7 @@ impl Machine {
     pub fn load_firmware_file<P: AsRef<Path>>(&mut self, path: P) -> Result<LoadReport, String> {
         let p = path.as_ref();
         let report = FirmwareLoader::load_flash_dump(&mut self.bus, p, self.device_key)?;
+        self.cpu.oublier_le_cache();
 
         self.firmware_path = Some(p.to_string_lossy().to_string());
         // Le firmware peut relire la cle dans les fusibles, comme sur la puce.
