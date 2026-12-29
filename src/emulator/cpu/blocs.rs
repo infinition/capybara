@@ -6,14 +6,16 @@
 //! d'une memoire de code ou `LONGUEUR_MAX` instructions. Il est rejoue avec
 //! exactement les sorties de `Cpu::executer_d_affilee` : un branchement pris
 //! le quitte, comme un acces a un peripherique, un entretien des peripheriques
-//! ou une interruption devenue prenable. Ses instructions passent pour
-//! l'instant par `executer_mots`, le meme corps que `step` : le bloc retire la
-//! lecture et les controles d'avant chaque instruction, pas encore le decodage.
+//! ou une interruption devenue prenable. Le bloc retire la lecture et les
+//! controles d'avant chaque instruction ; les formes courantes y sont de plus
+//! decodees une fois pour toutes (voir `ops`), les autres passent par
+//! `executer_mots`, le meme corps que `step`.
 //!
 //! Les blocs valent tant que la cle du cache d'instructions (version de la
 //! PRAM, revision de la flash, base XIP) et les adresses guettees n'ont pas
 //! change : ils sont alors tous oublies d'un coup.
 
+use super::ops::{decoder, Op};
 use crate::emulator::mmu::MemoryBus;
 use crate::emulator::peripherals::Peripherals;
 
@@ -27,21 +29,13 @@ const TAILLE_INDEX: usize = 1 << 12;
 /// de laisser grossir la table : les blocs ecrases dans l'index y restent.
 const INSTRUCTIONS_MAX: usize = 1 << 16;
 
-/// Une instruction d'un bloc, telle que `executer_mots` l'attend.
+/// Une instruction d'un bloc : son adresse, celle qui suit en ligne droite,
+/// et sa forme pre-decodee.
 #[derive(Clone, Copy)]
 pub(super) struct Traduite {
     pub pc: u32,
-    pub w1: u16,
-    pub w2: u16,
-    pub longue: bool,
-}
-
-impl Traduite {
-    /// Adresse de l'instruction qui suit, si rien ne branche.
-    #[inline(always)]
-    pub fn suivante(&self) -> u32 {
-        self.pc.wrapping_add(if self.longue { 4 } else { 2 })
-    }
+    pub suivante: u32,
+    pub op: Op,
 }
 
 /// Une entree de l'index : `pc` impair marque une place vide. `debut == fin`
@@ -124,9 +118,9 @@ impl Blocs {
                 break;
             }
             let longue = super::Cpu::est_longue(w1);
-            let t = Traduite { pc: p, w1, w2, longue };
-            self.instructions.push(t);
-            p = t.suivante();
+            let suivante = p.wrapping_add(if longue { 4 } else { 2 });
+            self.instructions.push(Traduite { pc: p, suivante, op: decoder(p, w1, w2, longue) });
+            p = suivante;
             if termine_le_bloc(w1, w2, longue) {
                 break;
             }

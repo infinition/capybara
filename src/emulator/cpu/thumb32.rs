@@ -733,7 +733,7 @@ pub(crate) fn add_with_carry(a: u32, b: u32, carry_in: bool) -> (u32, bool, bool
 
 /// Deplie un immediat modifie 12 bits (i:imm3:imm8) selon ThumbExpandImm_C,
 /// et rend la retenue associee.
-fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
+pub(super) fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
     if imm12 & 0xC00 == 0 {
         // imm12[11:10] == 00 : l'octet est replique, il n'est pas decale. Les
         // quatre motifs sont ceux de l'architecture, et la retenue ne bouge pas.
@@ -760,7 +760,7 @@ fn thumb_expand_imm_c(imm12: u32, carry_in: bool) -> (u32, bool) {
 }
 
 /// Operande registre decale d'une instruction ALU 32 bits, avec sa retenue.
-fn shift_c(rm: u32, shift: u32, type_: u32, carry_in: bool) -> (u32, bool) {
+pub(super) fn shift_c(rm: u32, shift: u32, type_: u32, carry_in: bool) -> (u32, bool) {
     match type_ {
         // LSL, decalage nul laisse la retenue intacte.
         0 => {

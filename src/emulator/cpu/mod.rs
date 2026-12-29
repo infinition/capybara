@@ -1,5 +1,7 @@
 #[cfg(not(feature = "embedded"))]
 mod blocs;
+#[cfg(not(feature = "embedded"))]
+mod ops;
 pub mod disasm;
 pub mod nvic;
 pub mod registers;
@@ -343,7 +345,7 @@ impl Cpu {
                     for i in debut..fin {
                         let t = self.blocs.instructions[i];
                         bus.current_pc = t.pc;
-                        match self.executer_mots(bus, periph, t.w1, t.w2, t.longue) {
+                        match self.executer_traduite(bus, periph, &t) {
                             StepResult::Ok(_) => n += 1,
                             autre => return (n, Some((autre, t.pc))),
                         }
@@ -352,7 +354,7 @@ impl Cpu {
                         if bus.acces_peripherique || self.entretien_fait {
                             break 'suite;
                         }
-                        if self.regs.pc != t.suivante() {
+                        if self.regs.pc != t.suivante {
                             continue 'suite;
                         }
                         // Celle qui precede chaque instruction de la boucle :
