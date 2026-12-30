@@ -95,12 +95,16 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "windows")]
     {
         use eframe::wgpu;
-        let sonde = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        let sonde = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             ..Default::default()
         });
         if !sonde.enumerate_adapters(wgpu::Backends::VULKAN).is_empty() {
-            native_options.wgpu_options.supported_backends = wgpu::Backends::VULKAN;
+            if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) =
+                &mut native_options.wgpu_options.wgpu_setup
+            {
+                setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            }
         }
     }
 
