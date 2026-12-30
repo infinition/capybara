@@ -13,6 +13,13 @@
 //!
 //! Un bloc ne contient jamais d'instruction IT et commence hors bloc IT : les
 //! formes pre-decodees n'ont donc pas a traiter ITSTATE.
+//!
+//! Ces formes couvrent environ 83 % des instructions executees dans une scene
+//! chargee. En couvrir presque toutes (blocs IT, PUSH et POP, LDM et STM, TBB,
+//! multiplications...) ne rend rien de mesurable, pas plus que d'alleger les
+//! controles d'apres chaque instruction : le temps va desormais a l'aiguillage
+//! de `executer` lui-meme, un saut indirect par instruction. Un gain de plus
+//! demanderait de produire du code natif pour les blocs chauds.
 
 use super::blocs::Traduite;
 use super::registers::Registers;
