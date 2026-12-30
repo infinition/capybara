@@ -196,7 +196,7 @@ pub fn installer_police_cjk(ctx: &egui::Context) -> bool {
         let mut polices = egui::FontDefinitions::default();
         polices
             .font_data
-            .insert("cjk".to_owned(), egui::FontData::from_owned(octets));
+            .insert("cjk".to_owned(), egui::FontData::from_owned(octets).into());
         for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             polices.families.entry(famille).or_default().push("cjk".to_owned());
         }

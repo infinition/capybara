@@ -185,6 +185,7 @@ pub struct TamagotchiApp {
     /// Dernier mode applique a la fenetre, pour ne poser les commandes de
     /// viewport qu'au changement.
     mode_applique: Option<Mode>,
+    last_window_position: Option<egui::Pos2>,
     pub machine: Machine,
     pub uart_bridge: UartBridge,
     pub audio: AudioEngine,
@@ -523,6 +524,7 @@ impl TamagotchiApp {
         let mut app = Self {
             mode: Mode::Accueil,
             mode_applique: None,
+            last_window_position: None,
             machine,
             uart_bridge: UartBridge::default(),
             audio,
@@ -1499,7 +1501,11 @@ impl TamagotchiApp {
                 let b = ((brut & 0x1F) * 255 / 31) as u8;
                 pixels.push(egui::Color32::from_rgb(r, v, b));
         }
-            let image = egui::ColorImage { size: [d.width, d.height], pixels };
+            let image = egui::ColorImage {
+                size: [d.width, d.height],
+                source_size: egui::vec2(d.width as f32, d.height as f32),
+                pixels,
+            };
             let options = egui::TextureOptions::NEAREST;
             match &mut self.ecran {
                 Some(texture) => texture.set(image, options),
@@ -3533,6 +3539,9 @@ impl eframe::App for TamagotchiApp {
         // Les reglages de son ont pu changer sans qu'on ouvre d'emplacement :
         // c'est ici qu'ils sont surs d'etre retenus.
         self.retenir_la_partie();
+        if let Some(position) = self.last_window_position {
+            crate::window_position::save(position);
+        }
     }
 
     /// Fond de la fenetre. Transparent en mode jeu : c'est ce qui decoupe la
@@ -3549,6 +3558,9 @@ impl eframe::App for TamagotchiApp {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if let Some(rect) = ctx.input(|input| input.viewport().outer_rect) {
+           self.last_window_position = Some(rect.min);
+        }
         let now = std::time::Instant::now();
         // Les papiers sont relus avant tout dessin. Liberes plus tard dans la
         // meme image, leurs anciennes textures seraient detruites alors que le

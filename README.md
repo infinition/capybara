@@ -265,6 +265,15 @@ The result is `target/macos/Capybara.app`, with an icon and a local ad-hoc
 signature. The script requires the Rust toolchain, macOS command-line tools,
 and Python 3; it does not notarize or publish the application.
 
+To create an Apple Silicon DMG after building the application bundle, run:
+
+```sh
+sh scripts/make_macos_dmg.sh
+```
+
+This creates `target/macos/Capybara-<version>-macOS.dmg`. The DMG script is a
+local packaging helper and is not part of the release workflow.
+
 ### For contributors
 
 Forty-nine probes live in `examples/`, all taking `<dump.bin> <key hex>`. They
