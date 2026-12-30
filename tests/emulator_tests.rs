@@ -2512,3 +2512,111 @@ fn le_cache_d_instructions_suit_un_changement_de_base_xip() {
     }
     assert_eq!(resultats[1], resultats[0]);
 }
+
+/// Fait tourner la meme machine par les trois chemins de `run_frame` : une
+/// instruction a la fois, la boucle rapide sans blocs, la boucle rapide avec
+/// blocs. Rend pour chacun les registres, le compteur de cycles et la console.
+fn par_les_trois_chemins(preparer: impl Fn(&mut Machine), trames: usize) -> Vec<(Vec<u32>, u64, String)> {
+    let mut resultats = Vec::new();
+    for (d_affilee, blocs) in [(false, false), (true, false), (true, true)] {
+        let mut m = Machine::new();
+        preparer(&mut m);
+        m.d_affilee = d_affilee;
+        m.cpu.blocs_actifs = blocs;
+        m.is_running = true;
+        for _ in 0..trames {
+            assert!(matches!(m.run_frame(), capybara::emulator::StepResult::Ok(_)));
+        }
+        let regs: Vec<u32> = (0..16)
+            .map(|r| m.cpu.regs.get_reg(r))
+            .chain([m.cpu.regs.xpsr, m.cpu.regs.primask, m.cpu.regs.msp])
+            .collect();
+        resultats.push((regs, m.cpu.cycles, m.console.clone()));
+    }
+    resultats
+}
+
+#[test]
+fn les_blocs_suivent_les_branchements_et_laissent_le_bloc_it_au_pas_a_pas() {
+    let r = par_les_trois_chemins(
+        |m| {
+            poser_mots(
+                &mut m.bus.pram.data[0x100..],
+                &[
+                    0x2000, // movs r0, #0
+                    0x210A, // movs r1, #10
+                    0x1840, // 0x104 : adds r0, r0, r1
+                    0x3901, // subs r1, #1
+                    0x2903, // cmp r1, #3
+                    0xBF08, // it eq
+                    0x3064, // addeq r0, #100
+                    0x2900, // cmp r1, #0
+                    0xD1F8, // bne 0x104
+                    0xE7FE, // b .
+                ],
+            );
+            m.cpu.regs.pc = 0x100;
+            m.cpu.regs.primask = 1;
+        },
+        2,
+    );
+    assert_eq!(r[0].0[0], 155, "one instruction at a time");
+    assert_eq!(r[1], r[0], "fast loop");
+    assert_eq!(r[2], r[0], "fast loop with blocks");
+}
+
+#[test]
+fn un_bloc_s_arrete_avant_la_sortie_console() {
+    // Du code en ligne droite qui traverse l'adresse guettee de la console :
+    // run_frame doit y relever r0 a chaque passage.
+    let r = par_les_trois_chemins(
+        |m| {
+            let base = 0x1060;
+            let mut mots = vec![0x2040u16]; // movs r0, #0x40
+            mots.extend([0x3001u16; 8]); // 0x1062-0x1070 : adds r0, #1
+            mots.extend([
+                0x2860, // cmp r0, #0x60
+                0xD1F5, // bne 0x1062
+                0xE7FE, // b .
+            ]);
+            poser_mots(&mut m.bus.pram.data[base..], &mots);
+            m.cpu.regs.pc = base as u32;
+            m.cpu.regs.primask = 1;
+        },
+        2,
+    );
+    assert_eq!(r[0].2, "GOW_", "one instruction at a time");
+    assert_eq!(r[1], r[0], "fast loop");
+    assert_eq!(r[2], r[0], "fast loop with blocks");
+}
+
+#[test]
+fn un_bloc_s_arrete_quand_une_interruption_devient_prenable() {
+    // Une interruption en attente, masquee : CPSIE la rend prenable, et elle
+    // doit etre prise avant l'instruction suivante, au milieu du bloc.
+    let r = par_les_trois_chemins(
+        |m| {
+            m.bus.pram.data[0x40..0x44].copy_from_slice(&0x301u32.to_le_bytes()); // IRQ 0
+            poser_mots(
+                &mut m.bus.pram.data[0x200..],
+                &[
+                    0xB662, // cpsie i
+                    0x3001, // adds r0, #1
+                    0x3001, // adds r0, #1
+                    0x3001, // adds r0, #1
+                    0xE7FE, // b .
+                ],
+            );
+            poser_mots(&mut m.bus.pram.data[0x300..], &[0x2507, 0xE7FE]); // movs r5, #7 ; b .
+            m.cpu.regs.pc = 0x200;
+            m.cpu.regs.msp = 0x1800_4000;
+            m.cpu.regs.primask = 1;
+            m.cpu.nvic.iser[0] = 1;
+            m.cpu.nvic.request_irq(0);
+        },
+        2,
+    );
+    assert_eq!((r[0].0[0], r[0].0[5]), (0, 7), "one instruction at a time: taken right after CPSIE");
+    assert_eq!(r[1], r[0], "fast loop");
+    assert_eq!(r[2], r[0], "fast loop with blocks");
+}

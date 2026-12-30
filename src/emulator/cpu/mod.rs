@@ -1,3 +1,7 @@
+#[cfg(not(feature = "embedded"))]
+mod blocs;
+#[cfg(not(feature = "embedded"))]
+mod ops;
 pub mod disasm;
 pub mod nvic;
 pub mod registers;
@@ -59,6 +63,14 @@ pub struct Cpu {
     cache: Box<[Lue]>,
     #[cfg(not(feature = "embedded"))]
     cle_cache: (u64, u64, u32),
+    /// Suites d'instructions traduites, rejouees par la boucle rapide. Elles
+    /// suivent la meme cle que le cache.
+    #[cfg(not(feature = "embedded"))]
+    blocs: blocs::Blocs,
+    /// Faux pour revenir a une instruction a la fois dans la boucle rapide,
+    /// pour comparer (`CAPYBARA_SANS_BLOCS`).
+    #[cfg(not(feature = "embedded"))]
+    pub blocs_actifs: bool,
 }
 
 impl Default for Cpu {
@@ -80,6 +92,10 @@ impl Cpu {
             cache: vec![VIDE; TAILLE_CACHE].into_boxed_slice(),
             #[cfg(not(feature = "embedded"))]
             cle_cache: (u64::MAX, u64::MAX, u32::MAX),
+            #[cfg(not(feature = "embedded"))]
+            blocs: blocs::Blocs::new(),
+            #[cfg(not(feature = "embedded"))]
+            blocs_actifs: std::env::var_os("CAPYBARA_SANS_BLOCS").is_none(),
         }
     }
 
@@ -305,15 +321,54 @@ impl Cpu {
         #[cfg(not(feature = "embedded"))]
         if cle != self.cle_cache {
             self.cache.fill(VIDE);
+            self.blocs.vider();
             self.cle_cache = cle;
         }
-        while n < budget {
+        #[cfg(not(feature = "embedded"))]
+        self.blocs.suivre_les_guettes(guettes);
+        // L'etiquette ne sert qu'aux blocs, absents du portage embarque.
+        #[cfg_attr(feature = "embedded", allow(unused_labels))]
+        'suite: while n < budget {
             let pc = self.regs.pc;
             if pc >= 0xFFFF_FFF0 || pc == 0 || guettes.contains(&pc) {
                 break;
             }
             if self.nvic.en_attente && self.regs.mode == Mode::Thread && self.regs.primask == 0 {
                 break;
+            }
+            #[cfg(not(feature = "embedded"))]
+            if self.blocs_actifs && self.regs.itstate == 0 {
+                let (debut, fin) = self.blocs.trouver(pc, bus, periph);
+                // Un bloc plus long que ce qui reste du budget passe par le
+                // chemin d'une instruction a la fois.
+                if fin > debut && (fin - debut) as u32 <= budget - n {
+                    for i in debut..fin {
+                        let t = self.blocs.instructions[i];
+                        bus.current_pc = t.pc;
+                        match self.executer_traduite(bus, periph, &t) {
+                            StepResult::Ok(_) => n += 1,
+                            autre => return (n, Some((autre, t.pc))),
+                        }
+                        // Les memes sorties qu'apres une instruction de la
+                        // boucle, plus le branchement pris, qui quitte le bloc.
+                        if bus.acces_peripherique || self.entretien_fait {
+                            break 'suite;
+                        }
+                        if self.regs.pc != t.suivante {
+                            continue 'suite;
+                        }
+                        // Celle qui precede chaque instruction de la boucle :
+                        // les adresses speciales et guettees sont exclues du
+                        // bloc a la traduction, reste l'interruption.
+                        if self.nvic.en_attente
+                            && self.regs.mode == Mode::Thread
+                            && self.regs.primask == 0
+                        {
+                            break 'suite;
+                        }
+                    }
+                    continue;
+                }
             }
             match self.executer_en_cache(bus, periph, pc) {
                 StepResult::Ok(_) => n += 1,
@@ -358,6 +413,7 @@ impl Cpu {
     /// dump : la flash peut y changer sans que sa revision avance.
     #[cfg(not(feature = "embedded"))]
     pub(crate) fn oublier_le_cache(&mut self) {
+        // Les blocs suivent la meme cle : ils seront oublies avec le cache.
         self.cle_cache = (u64::MAX, u64::MAX, u32::MAX);
     }
 
