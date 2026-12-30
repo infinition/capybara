@@ -7,7 +7,7 @@
 use egui::{Color32, CollapsingHeader, RichText, Ui};
 
 use crate::i18n::I18n;
-use crate::maj::{EtatMaj, Maj, DEPOT, SOUTIEN};
+use crate::maj::{ErreurMaj, EtatMaj, Maj, DEPOT, DERNIERE_RELEASE, SOUTIEN};
 
 /// Titre francais, titre anglais, corps francais, corps anglais.
 type Section = (&'static str, &'static str, &'static str, &'static str);
@@ -85,11 +85,140 @@ pub fn dessiner(ui: &mut Ui, i18n: &I18n, maj: &Maj) {
     a_propos(ui, i18n, maj);
 }
 
+/// Traduit une erreur de verification des mises a jour.
+pub fn libelle_erreur(i18n: &I18n, err: &ErreurMaj) -> String {
+    match err {
+        ErreurMaj::ReponseIllisible => i18n
+            .choisir("reponse illisible", "Unreadable response")
+            .to_string(),
+        ErreurMaj::AucunePublication => i18n
+            .choisir("aucune publication", "No release found")
+            .to_string(),
+        ErreurMaj::Reseau(detail) => detail.clone(),
+    }
+}
+
+fn pastille(ui: &mut Ui, couleur: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, couleur);
+}
+
+/// Indicateur compact de version et de mise a jour pour la barre des reglages.
+pub fn dessiner_indicateur_maj(ui: &mut Ui, i18n: &I18n, maj: &Maj) {
+    let version = Maj::version_installee();
+    let etat = maj.etat();
+    ui.horizontal(|ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        match etat {
+            EtatMaj::Jamais => {
+                pastille(ui, Color32::GRAY);
+                ui.label(RichText::new(format!("v{version}")).small());
+                if ui
+                    .small_button(i18n.choisir("Verifier", "Check"))
+                    .on_hover_text(i18n.choisir(
+                        "Interroge le depot et dit seulement s'il existe une version plus recente. Rien n'est telecharge.",
+                        "Asks the repository and only says whether a newer version exists. Nothing is downloaded.",
+                    ))
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    maj.verifier_avec_repaint(move || ctx.request_repaint());
+                }
+                ui.hyperlink_to(
+                    i18n.choisir("Derniere release", "Latest release"),
+                    DERNIERE_RELEASE,
+                );
+            }
+            EtatMaj::EnCours => {
+                ui.spinner();
+                ui.label(
+                    RichText::new(format!(
+                        "v{version} ({})",
+                        i18n.choisir("Verification...", "Checking...")
+                    ))
+                    .small(),
+                );
+            }
+            EtatMaj::AJour => {
+                pastille(ui, Color32::from_rgb(110, 210, 125));
+                ui.label(
+                    RichText::new(format!(
+                        "v{version} · {}",
+                        i18n.choisir("A jour", "Up to date")
+                    ))
+                    .small()
+                    .color(Color32::from_rgb(140, 220, 150)),
+                );
+                if ui
+                    .small_button(i18n.choisir("Verifier", "Check"))
+                    .on_hover_text(i18n.choisir(
+                        "Verifier a nouveau sur GitHub s'il existe une nouvelle version.",
+                        "Re-check GitHub for a newer release.",
+                    ))
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    maj.verifier_avec_repaint(move || ctx.request_repaint());
+                }
+                ui.hyperlink_to(
+                    i18n.choisir("Derniere release", "Latest release"),
+                    DERNIERE_RELEASE,
+                );
+            }
+            EtatMaj::Disponible {
+                version: nouvelle,
+                page,
+            } => {
+                pastille(ui, Color32::from_rgb(240, 190, 75));
+                ui.label(
+                    RichText::new(format!(
+                        "v{version} -> v{nouvelle} ({})",
+                        i18n.choisir("Nouvelle version", "Update available")
+                    ))
+                    .small()
+                    .strong()
+                    .color(Color32::from_rgb(240, 200, 100)),
+                );
+                ui.hyperlink_to(
+                    format!(
+                        "{} (v{nouvelle})",
+                        i18n.choisir("Derniere release", "Latest release")
+                    ),
+                    page,
+                );
+            }
+            EtatMaj::Echec(err) => {
+                pastille(ui, Color32::from_rgb(230, 130, 120));
+                ui.label(
+                    RichText::new(format!(
+                        "v{version} · {}",
+                        i18n.choisir("Verification impossible", "Update check failed")
+                    ))
+                    .small()
+                    .color(Color32::from_rgb(230, 150, 140)),
+                )
+                .on_hover_text(libelle_erreur(i18n, &err));
+                if ui
+                    .small_button(i18n.choisir("Reessayer", "Retry"))
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    maj.verifier_avec_repaint(move || ctx.request_repaint());
+                }
+                ui.hyperlink_to(
+                    i18n.choisir("Derniere release", "Latest release"),
+                    DERNIERE_RELEASE,
+                );
+            }
+        }
+    });
+}
+
 /// Version installee, verification des mises a jour et liens du projet.
 fn a_propos(ui: &mut Ui, i18n: &I18n, maj: &Maj) {
     ui.group(|ui| {
         ui.label(RichText::new(i18n.choisir("A propos", "About")).strong());
-        ui.label(RichText::new(format!("Capybara {}", Maj::version_installee())).small());
+        ui.label(RichText::new(format!("Capybara v{}", Maj::version_installee())).small());
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button(i18n.choisir("Verifier les mises a jour", "Check for updates"))
@@ -99,8 +228,13 @@ fn a_propos(ui: &mut Ui, i18n: &I18n, maj: &Maj) {
                 ))
                 .clicked()
             {
-                maj.verifier();
+                let ctx = ui.ctx().clone();
+                maj.verifier_avec_repaint(move || ctx.request_repaint());
             }
+            ui.hyperlink_to(
+                i18n.choisir("Derniere release", "Latest release"),
+                DERNIERE_RELEASE,
+            );
             ui.hyperlink_to(i18n.choisir("Depot GitHub", "GitHub repository"), DEPOT);
             ui.hyperlink_to(
                 i18n.choisir("Vous aimez ? Soutenir mon travail", "You like it? Support my work"),
@@ -110,40 +244,52 @@ fn a_propos(ui: &mut Ui, i18n: &I18n, maj: &Maj) {
         match maj.etat() {
             EtatMaj::Jamais => {}
             EtatMaj::EnCours => {
-                ui.label(RichText::new(i18n.choisir("Verification...", "Checking...")).small());
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(i18n.choisir("Verification...", "Checking...")).small());
+                });
             }
             EtatMaj::AJour => {
-                ui.label(
-                    RichText::new(i18n.choisir(
-                        "Vous avez la derniere version.",
-                        "You have the latest version.",
-                    ))
-                    .small()
-                    .color(Color32::from_rgb(140, 220, 150)),
-                );
+                ui.horizontal(|ui| {
+                    pastille(ui, Color32::from_rgb(110, 210, 125));
+                    ui.label(
+                        RichText::new(i18n.choisir(
+                            "Vous avez la derniere version.",
+                            "You have the latest version.",
+                        ))
+                        .small()
+                        .color(Color32::from_rgb(140, 220, 150)),
+                    );
+                });
             }
             EtatMaj::Disponible { version, page } => {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        i18n.choisir("Version disponible :", "Version available:"),
-                        version
-                    ))
-                    .small()
-                    .color(Color32::from_rgb(240, 200, 100)),
-                );
-                ui.hyperlink_to(i18n.choisir("Voir la publication", "See the release"), page);
+                ui.horizontal_wrapped(|ui| {
+                    pastille(ui, Color32::from_rgb(240, 190, 75));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} v{}",
+                            i18n.choisir("Version disponible :", "Version available:"),
+                            version
+                        ))
+                        .small()
+                        .color(Color32::from_rgb(240, 200, 100)),
+                    );
+                    ui.hyperlink_to(i18n.choisir("Voir la publication", "See the release"), page);
+                });
             }
-            EtatMaj::Echec(raison) => {
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        i18n.choisir("Verification impossible :", "Check failed:"),
-                        raison
-                    ))
-                    .small()
-                    .color(Color32::from_rgb(230, 150, 140)),
-                );
+            EtatMaj::Echec(err) => {
+                ui.horizontal_wrapped(|ui| {
+                    pastille(ui, Color32::from_rgb(230, 130, 120));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            i18n.choisir("Verification impossible :", "Check failed:"),
+                            libelle_erreur(i18n, &err)
+                        ))
+                        .small()
+                        .color(Color32::from_rgb(230, 150, 140)),
+                    );
+                });
             }
         }
     });

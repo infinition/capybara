@@ -13,6 +13,8 @@ use std::time::Duration;
 
 /// Page du projet, celle qu'ouvre le lien.
 pub const DEPOT: &str = "https://github.com/infinition/capybara";
+/// Page web de la derniere publication GitHub.
+pub const DERNIERE_RELEASE: &str = "https://github.com/infinition/capybara/releases/latest";
 /// Page de soutien.
 pub const SOUTIEN: &str = "https://buymeacoffee.com/infinition";
 /// Derniere publication, au format que rend l'interface du depot.
@@ -20,6 +22,14 @@ const DERNIERE_PUBLICATION: &str =
     "https://api.github.com/repos/infinition/capybara/releases/latest";
 /// Au dela, on renonce plutot que de laisser le fil pendre.
 const DELAI: Duration = Duration::from_secs(10);
+
+/// Cause d'un echec de verification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErreurMaj {
+    ReponseIllisible,
+    AucunePublication,
+    Reseau(String),
+}
 
 /// Ou en est la verification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,7 +44,7 @@ pub enum EtatMaj {
         version: String,
         page: String,
     },
-    Echec(String),
+    Echec(ErreurMaj),
 }
 
 /// Verificateur de mises a jour. Il ne garde qu'un etat partage avec son fil.
@@ -61,7 +71,13 @@ impl Maj {
     }
 
     /// Lance la verification, sauf si une est deja en route.
+    #[allow(dead_code)]
     pub fn verifier(&self) {
+        self.verifier_avec_repaint(|| {});
+    }
+
+    /// Lance la verification et previent l'interface des que le resultat arrive.
+    pub fn verifier_avec_repaint(&self, repaint: impl FnOnce() + Send + 'static) {
         {
             let Ok(mut etat) = self.etat.lock() else {
                 return;
@@ -77,7 +93,20 @@ impl Maj {
             if let Ok(mut etat) = partage.lock() {
                 *etat = resultat;
             }
+            repaint();
         });
+    }
+
+    /// Lance une verification unique si aucune n'a encore ete faite dans la session.
+    pub fn verifier_si_jamais(&self, repaint: impl FnOnce() + Send + 'static) {
+        let a_lancer = self
+            .etat
+            .lock()
+            .map(|e| *e == EtatMaj::Jamais)
+            .unwrap_or(false);
+        if a_lancer {
+            self.verifier_avec_repaint(repaint);
+        }
     }
 }
 
@@ -91,21 +120,21 @@ fn interroger() -> EtatMaj {
     let corps = match reponse {
         Ok(r) => match r.into_string() {
             Ok(texte) => texte,
-            Err(e) => return EtatMaj::Echec(e.to_string()),
+            Err(e) => return EtatMaj::Echec(ErreurMaj::Reseau(e.to_string())),
         },
-        Err(e) => return EtatMaj::Echec(e.to_string()),
+        Err(e) => return EtatMaj::Echec(ErreurMaj::Reseau(e.to_string())),
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&corps) else {
-        return EtatMaj::Echec("reponse illisible".to_string());
+        return EtatMaj::Echec(ErreurMaj::ReponseIllisible);
     };
     let Some(marque) = json.get("tag_name").and_then(|v| v.as_str()) else {
         // Un depot sans publication rend un objet d'erreur, pas une version.
-        return EtatMaj::Echec("aucune publication".to_string());
+        return EtatMaj::Echec(ErreurMaj::AucunePublication);
     };
     let page = json
         .get("html_url")
         .and_then(|v| v.as_str())
-        .unwrap_or(DEPOT)
+        .unwrap_or(DERNIERE_RELEASE)
         .to_string();
     if plus_recente(marque, Maj::version_installee()) {
         EtatMaj::Disponible {

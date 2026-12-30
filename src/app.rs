@@ -2519,12 +2519,20 @@ impl TamagotchiApp {
     /// d'ailleurs y est recopie a l'import, il apparait donc ici ensuite.
     fn menu_des_consoles(&mut self, ui: &mut egui::Ui) {
         let connus = crate::emulator::sauvegarde::firmwares_connus();
-        let courant = std::path::Path::new(&self.load_path_input)
+        let courant_complet = std::path::Path::new(&self.load_path_input)
             .file_stem()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.i18n.choisir("aucune", "none").to_string());
+        let courant = if courant_complet.chars().count() > 24 {
+            let court: String = courant_complet.chars().take(21).collect();
+            format!("{court}...")
+        } else {
+            courant_complet.clone()
+        };
         let mut voulue = None;
-        ui.menu_button(format!("{} {}", self.i18n.choisir("Console :", "Console :"), courant), |ui| {
+        let reponse = ui.menu_button(
+            format!("{} {}", self.i18n.choisir("Console :", "Console :"), courant),
+            |ui| {
             if connus.is_empty() {
                 ui.label(egui::RichText::new(self.i18n.choisir(
                     "Aucun dump dans le dossier de donnees.",
@@ -2541,7 +2549,7 @@ impl TamagotchiApp {
                     if !choisi {
                         voulue = Some(chemin.clone());
                     }
-                    ui.close_menu();
+                    ui.close_kind(egui::UiKind::Menu);
                 }
             }
             ui.separator();
@@ -2553,9 +2561,12 @@ impl TamagotchiApp {
                 {
                     voulue = Some(crate::emulator::sauvegarde::adopter_firmware(&chemin));
                 }
-                ui.close_menu();
+                ui.close_kind(egui::UiKind::Menu);
             }
         });
+        if courant != courant_complet {
+            reponse.response.on_hover_text(courant_complet);
+        }
         if let Some(chemin) = voulue {
             self.load_firmware(chemin);
         }
@@ -2578,7 +2589,13 @@ impl TamagotchiApp {
     fn bouton_machines(&mut self, ui: &mut egui::Ui) {
         if ui.button(self.i18n.choisir("Machines…", "Machines…")).clicked() {
             self.machines_open = true;
-            ui.close_menu();
+            if ui
+                .stack()
+                .iter()
+                .any(|stack| stack.info.kind == Some(egui::UiKind::Menu))
+            {
+                ui.close_kind(egui::UiKind::Menu);
+            }
         }
     }
 
@@ -2689,10 +2706,17 @@ impl TamagotchiApp {
         ctx.send_viewport_cmd(Cmd::Title(title));
         match self.mode {
             Mode::Accueil => {
+                #[cfg(target_os = "macos")]
+                ctx.send_viewport_cmd(Cmd::Transparent(false));
                 ctx.send_viewport_cmd(Cmd::Decorations(true));
                 ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(560.0, 600.0)));
             }
             Mode::Jeu => {
+                // Sous macOS, une fenetre transparente garde une barre de titre
+                // transparente des que les decorations sont actives. On ne
+                // garde la transparence qu'en mode coque decoupee.
+                #[cfg(target_os = "macos")]
+                ctx.send_viewport_cmd(Cmd::Transparent(!self.lcd_only() && self.fond_transparent));
                 // Le mode coque reste decoupe, l'ecran seul garde le cadre systeme.
                 ctx.send_viewport_cmd(Cmd::Decorations(self.lcd_only()));
                 ctx.send_viewport_cmd(Cmd::WindowLevel(if self.toujours_devant {
@@ -2711,6 +2735,8 @@ impl TamagotchiApp {
                 ctx.send_viewport_cmd(Cmd::InnerSize(size));
             }
             Mode::Inspection => {
+                #[cfg(target_os = "macos")]
+                ctx.send_viewport_cmd(Cmd::Transparent(false));
                 ctx.send_viewport_cmd(Cmd::Decorations(true));
                 ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(1180.0, 800.0)));
             }
@@ -3211,7 +3237,14 @@ impl TamagotchiApp {
                 let mut port_uart_voulu = None;
                 let mut deconnecter_uart = false;
                 let mut langue_voulue = None;
-                fond.context_menu(|ui| {
+                // Depuis egui 0.32, `fond.context_menu` ferme le popup des le
+                // moindre clic interne (`CloseOnClick`), ce qui empechait de
+                // deplier les sections (Partie, Console, UART, etc.). On passe
+                // en `CloseOnClickOutside` et chaque action ferme explicitement
+                // le menu via `ui.close_kind(egui::UiKind::Menu)`.
+                egui::Popup::context_menu(&fond)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
                     menu_dessine = true;
                     let mut only = self.screen_only;
                     if !self.machine.periph.display.my_lab &&
@@ -3220,7 +3253,7 @@ impl TamagotchiApp {
                         self.screen_only = only;
                         self.mode_applique = None;
                         self.retenir_la_partie();
-                        ui.close_menu();
+                        ui.close_kind(egui::UiKind::Menu);
                     }
                     ui.label(format!("LCD {}", self.lcd_resolution()));
                     if self.lcd_only() {
@@ -3231,7 +3264,7 @@ impl TamagotchiApp {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
                                     self.mode_applique = None;
                                     self.retenir_la_partie();
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                         });
@@ -3266,7 +3299,7 @@ impl TamagotchiApp {
                                     if !courant {
                                         partie_voulue = Some(nom);
                                     }
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                             if ui
@@ -3275,7 +3308,7 @@ impl TamagotchiApp {
                                 .clicked()
                             {
                                 partie_voulue = Some(self.nom_de_partie_libre());
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                             if ui
                                 .button(self.i18n.choisir("Nouvelle sauvegarde...", "Save as..."))
@@ -3283,7 +3316,7 @@ impl TamagotchiApp {
                                 .clicked()
                             {
                                 ouvrir_la_saisie = true;
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                         });
 
@@ -3299,7 +3332,7 @@ impl TamagotchiApp {
                                     if !courant {
                                         console_voulue = Some(chemin.clone());
                                     }
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                         });
@@ -3317,7 +3350,7 @@ impl TamagotchiApp {
                                     if !courant {
                                         port_uart_voulu = Some(port);
                                     }
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                             if ui.button(self.i18n.choisir("Actualiser les ports", "Refresh ports")).clicked() {
@@ -3341,7 +3374,7 @@ impl TamagotchiApp {
                                 ui.separator();
                                 if ui.button(self.i18n.choisir("Deconnecter", "Disconnect")).clicked() {
                                     deconnecter_uart = true;
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                         });
@@ -3369,25 +3402,25 @@ impl TamagotchiApp {
                                 );
                                 if ui.button(etiquette).clicked() {
                                     point_voulu = Some(indice);
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                             ui.separator();
                             if ui.button(self.i18n.choisir("Poser un point maintenant", "Create recovery point now")).clicked() {
                                 poser_un_point = true;
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                             if ui.button(self.i18n.choisir("Importer un instantane...", "Import snapshot...")).clicked() {
                                 importer_un_point = true;
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                             if ui.button(self.i18n.choisir("Exporter l'etat courant...", "Export current state...")).clicked() {
                                 exporter_l_etat = true;
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                             if ui.button(self.i18n.choisir("Voir tous les points...", "View all recovery points...")).clicked() {
                                 mode_voulu = Some(Mode::Inspection);
-                                ui.close_menu();
+                                ui.close_kind(egui::UiKind::Menu);
                             }
                         });
 
@@ -3395,15 +3428,15 @@ impl TamagotchiApp {
                             section(ui, &mut section_ouverte, 3, self.i18n.choisir("Taille", "Size"), |ui| {
                                 if ui.button(self.i18n.choisir("Agrandir de 25 %", "Increase by 25%" )).clicked() {
                                     zoom_voulu = Some((self.zoom_jeu * 1.25).min(3.0));
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                                 if ui.button(self.i18n.choisir("Reduire de 25 %", "Decrease by 25%")).clicked() {
                                     zoom_voulu = Some((self.zoom_jeu / 1.25).max(0.5));
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                                 if ui.button(self.i18n.choisir("Taille d'origine", "Original size")).clicked() {
                                     zoom_voulu = Some(1.0);
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             });
                         }
@@ -3415,7 +3448,7 @@ impl TamagotchiApp {
                             for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
                                 if ui.selectable_label(self.i18n.language() == langue, nom).clicked() {
                                     langue_voulue = Some(langue);
-                                    ui.close_menu();
+                                    ui.close_kind(egui::UiKind::Menu);
                                 }
                             }
                         });
@@ -3431,7 +3464,7 @@ impl TamagotchiApp {
                             .clicked()
                         {
                             basculer_le_son = true;
-                            ui.close_menu();
+                            ui.close_kind(egui::UiKind::Menu);
                         }
                         if ui
                             .button(if self.toujours_devant {
@@ -3442,22 +3475,22 @@ impl TamagotchiApp {
                             .clicked()
                         {
                             basculer_le_dessus = true;
-                            ui.close_menu();
+                            ui.close_kind(egui::UiKind::Menu);
                         }
 
                         ui.separator();
 
                         if ui.button(self.i18n.choisir("Reglages", "Settings")).clicked() {
                             mode_voulu = Some(Mode::Inspection);
-                            ui.close_menu();
+                            ui.close_kind(egui::UiKind::Menu);
                         }
                         if ui.button(self.i18n.choisir("Accueil", "Home")).clicked() {
                             mode_voulu = Some(Mode::Accueil);
-                            ui.close_menu();
+                            ui.close_kind(egui::UiKind::Menu);
                         }
                         if ui.button(self.i18n.choisir("Reduire", "Minimise")).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                            ui.close_menu();
+                            ui.close_kind(egui::UiKind::Menu);
                         }
                         if ui.button(self.i18n.choisir("Fermer", "Close")).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3977,9 +4010,17 @@ impl eframe::App for TamagotchiApp {
             Mode::Inspection => {}
         }
 
+        // Une seule verification automatique a l'ouverture des reglages, sans
+        // boucle ni polling. Le bouton de la barre permet de relancer a la main.
+        {
+            let ctx_repaint = ctx.clone();
+            self.maj
+                .verifier_si_jamais(move || ctx_repaint.request_repaint());
+        }
+
         // 3. Top Status & Menu Bar
         TopBottomPanel::top("top_panel").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Capybara").strong());
 
                 ui.separator();
@@ -3999,6 +4040,8 @@ impl eframe::App for TamagotchiApp {
                 self.bouton_machines(ui);
                 ui.separator();
                 self.dessiner_langue(ui);
+                ui.separator();
+                crate::ui::aide::dessiner_indicateur_maj(ui, &self.i18n, &self.maj);
                 // Le son, la coque et l'inspecteur de flash sont partis dans
                 // les onglets qui les concernent. Entasses ici, ils poussaient
                 // la barre hors de l'ecran des que la fenetre n'etait pas en
@@ -4095,6 +4138,7 @@ impl eframe::App for TamagotchiApp {
                                         ))
                                         .changed()
                                     {
+                                        self.mode_applique = None;
                                         self.retenir_la_partie();
                                     }
                                     // Le repli n'existe que sous Windows :

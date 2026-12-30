@@ -346,5 +346,14 @@
   "Could not mount the SD folder:": "无法挂载 SD 文件夹：",
   "zoom {layer}": "{layer}缩放",
   "rotation": "旋转",
-  "Diagnostic": "诊断"
+  "Diagnostic": "诊断",
+  "Up to date": "已是最新",
+  "Update available": "有新版本",
+  "Update check failed": "检查更新失败",
+  "Latest release": "最新发布",
+  "Check": "检查",
+  "Retry": "重试",
+  "Unreadable response": "无法解析响应",
+  "No release found": "未找到发布版本",
+  "Re-check GitHub for a newer release.": "重新检查 GitHub 是否有新版本。"
 }

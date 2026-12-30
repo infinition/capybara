@@ -49,4 +49,31 @@ fn test_i18n_multilingual() {
         i18n.t_args("dialog_feed_success", &[("name", "Gotchi")]),
         "Gotchi enjoyed the meal."
     );
+
+    // Verification de la parite FR / EN / ZH pour l'indicateur de mise a jour.
+    let cles_maj = [
+        ("A jour", "Up to date"),
+        ("Nouvelle version", "Update available"),
+        ("Verification impossible", "Update check failed"),
+        ("Derniere release", "Latest release"),
+        ("Verifier", "Check"),
+        ("Reessayer", "Retry"),
+        ("Verification...", "Checking..."),
+        ("reponse illisible", "Unreadable response"),
+        ("aucune publication", "No release found"),
+        (
+            "Verifier a nouveau sur GitHub s'il existe une nouvelle version.",
+            "Re-check GitHub for a newer release.",
+        ),
+    ];
+    for (fr, en) in cles_maj {
+        i18n.set_language(Language::Fr);
+        assert_eq!(i18n.choisir(fr, en), fr);
+        i18n.set_language(Language::En);
+        assert_eq!(i18n.choisir(fr, en), en);
+        i18n.set_language(Language::Zh);
+        let zh = i18n.choisir(fr, en);
+        assert_ne!(zh, en, "traduction chinoise manquante pour '{en}'");
+        assert!(!zh.is_empty());
+    }
 }
