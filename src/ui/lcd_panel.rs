@@ -1058,19 +1058,7 @@ impl LcdPanel {
         // rien ne part vers la console avant que ce soit decide. Le nombre de
         // crans suit la course du pointeur, un cran par strie, et non plus le
         // nombre d'images ou il a bouge.
-        // Lu hors de la fermeture : `input` tient le verrou du contexte.
-        let passe = ui.ctx().cumulative_pass_nr();
-        let entree = ui.input(|i| {
-            let bouton = i.pointer.primary_down();
-            crate::molette::Entree {
-                appui: bouton && reponse.is_pointer_button_down_on(),
-                relache: !bouton,
-                clic: reponse.clicked(),
-                y: i.pointer.interact_pos().map(|p| p.y),
-                maintenant: i.time,
-                passe,
-            }
-        });
+        let entree = lire_la_molette(ui, &reponse);
         let pas = (molette.height() * 0.14).max(6.0);
         let (geste, tourne) = ui.ctx().data_mut(|d| {
             let g = d.get_temp_mut_or_default::<crate::molette::Geste>(egui::Id::new(
@@ -1463,6 +1451,31 @@ pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
     })
 }
 
+/// Ce que le geste de la molette lit d'une passe. Tout ce qui passe par le
+/// contexte est lu hors de `ui.input` : la fermeture tient le verrou du
+/// contexte, et `Response::clicked` le reprend, ce qui fige la fenetre au
+/// premier clic sur la molette.
+fn lire_la_molette(ui: &egui::Ui, reponse: &egui::Response) -> crate::molette::Entree {
+    let passe = ui.ctx().cumulative_pass_nr();
+    let clic = reponse.clicked();
+    let sur_la_molette = reponse.is_pointer_button_down_on();
+    let (bouton, y, maintenant) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.interact_pos().map(|p| p.y),
+            i.time,
+        )
+    });
+    crate::molette::Entree {
+        appui: bouton && sur_la_molette,
+        relache: !bouton,
+        clic,
+        y,
+        maintenant,
+        passe,
+    }
+}
+
 #[derive(Clone, Default)]
 struct AccumulateurMolette {
     cumul_points: f32,
@@ -1590,5 +1603,55 @@ mod aspect_tests {
         }
         let square = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 320.0));
         assert_eq!(fit_lcd(square, &DisplayController::default()), square);
+    }
+
+    /// Un clic sur la molette dans une vraie passe egui, appui et relachement
+    /// dans la meme image. Lire `clicked` sous le verrou de `ui.input`
+    /// figeait la fenetre : la passe tourne dans un fil, et un verrou repris
+    /// fait echouer le test au lieu de le bloquer.
+    #[test]
+    fn un_clic_sur_la_molette_ne_fige_pas_la_passe() {
+        let (envoi, reception) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ctx = egui::Context::default();
+            let zone = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(40.0, 40.0));
+            let pos = zone.center();
+            let mut lus = Vec::new();
+            for evenements in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ] {
+                let brut = egui::RawInput {
+                    events: evenements,
+                    ..Default::default()
+                };
+                let _ = ctx.run(brut, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let reponse = ui.allocate_rect(zone, Sense::click_and_drag());
+                        lus.push(lire_la_molette(ui, &reponse));
+                    });
+                });
+            }
+            let _ = envoi.send(lus);
+        });
+        let lus = reception
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("la passe egui est restee bloquee sur un verrou");
+        let dernier = lus.last().expect("au moins une passe");
+        assert!(dernier.clic, "le clic de la meme image est lu");
+        assert!(!dernier.appui && dernier.relache);
     }
 }
