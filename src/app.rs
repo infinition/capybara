@@ -224,8 +224,9 @@ pub struct TamagotchiApp {
     /// une fraction de la vitesse de la console, et un appui mesure en images
     /// durerait bien trop peu de temps a ses yeux.
     pub appuis: std::collections::HashMap<u32, u64>,
-    /// Phases de l'encodeur restant a jouer, une par image.
-    pub phases_encodeur: std::collections::VecDeque<(bool, bool)>,
+    /// Crans de molette en attente, joues sur les deux voies de l'encodeur en
+    /// temps console pendant la tranche d'emulation.
+    pub encodeur: crate::molette::Encodeur,
     /// Texture de l'ecran, refaite seulement quand une trame arrive.
     pub ecran: Option<egui::TextureHandle>,
     /// Anneau d'instantanes automatiques, pour revenir avant un blocage.
@@ -330,9 +331,10 @@ pub struct TamagotchiApp {
     /// Derniere recopie de la sauvegarde sur le disque. Le jeu ecrit sa flash
     /// souvent ; on espace les ecritures pour ne pas marteler le disque.
     pub derniere_ecriture: std::time::Instant,
-    /// Angle de la molette, en degres cumules. Il ne sert qu'a animer les deux
-    /// fleches de la fenetre transparente, et retombe doucement au repos.
+    /// Position des stries de la roue dessinee, en crans, et celle vers
+    /// laquelle elle glisse. Elles ne servent qu'au dessin.
     pub angle_molette: f32,
+    pub angle_molette_cible: f32,
     /// Vitesse d'ecoulement du temps de la console, 1 pour le temps reel.
     ///
     /// Sans gouverneur, l'emulateur va aussi vite que la machine le permet, et
@@ -553,7 +555,7 @@ impl TamagotchiApp {
             maintenus: std::collections::HashSet::new(),
             tenus_distants: std::collections::HashSet::new(),
             appuis: std::collections::HashMap::new(),
-            phases_encodeur: std::collections::VecDeque::new(),
+            encodeur: crate::molette::Encodeur::default(),
             ecran: None,
             historique: crate::emulator::etat::Historique::default(),
             reprises: crate::emulator::reprises::Journal::default(),
@@ -608,6 +610,7 @@ impl TamagotchiApp {
             nouvel_emplacement: String::new(),
             derniere_ecriture: std::time::Instant::now(),
             angle_molette: 0.0,
+            angle_molette_cible: 0.0,
             note_courante: 0.0,
             note_depuis: 0,
             son_jouait: false,
@@ -872,7 +875,7 @@ impl TamagotchiApp {
         }
         self.machine.console.clear();
         self.appuis.clear();
-        self.phases_encodeur.clear();
+        self.encodeur.vider();
         self.maintenus.clear();
         self.tenus_distants.clear();
         self.historique.vider();
@@ -993,24 +996,39 @@ impl TamagotchiApp {
         *entree = (*entree).max(fin);
     }
 
-    /// Programme un cran d'encodeur, en quadrature.
+    /// Programme des crans d'encodeur, autant que `crans` en compte, avec
+    /// leur signe pour le sens.
     ///
-    /// Les deux voies sont hautes au repos. Un cran les fait passer par la
-    /// sequence de Gray, dans un sens ou dans l'autre selon le signe. Une phase
-    /// par image de l'interface suffit : le firmware echantillonne l'encodeur
-    /// dans son interruption de base de temps.
-    fn tourner_molette(&mut self, sens: i32) {
+    /// Ils sont joues en temps console pendant la tranche d'emulation, espaces
+    /// comme le firmware sait les lire, et la file reste courte : voir
+    /// `crate::molette::Encodeur`.
+    fn tourner_molette(&mut self, crans: i32) {
         // Le MyLab n'a pas de molette : ses fleches ne doivent rien tourner.
         if self.machine.periph.display.my_lab {
             return;
         }
-        const AVANT: [(bool, bool); 4] = [(false, true), (false, false), (true, false), (true, true)];
-        let mut phases: Vec<(bool, bool)> = AVANT.to_vec();
-        if sens < 0 {
-            phases = phases.iter().map(|&(a, b)| (b, a)).collect();
+        self.encodeur.tourner(crans);
+    }
+
+    /// Pose les deux voies de l'encodeur pour l'instant present de la console.
+    ///
+    /// Appele apres chaque morceau de la tranche : il ne touche une broche que
+    /// si son niveau doit changer. Le MyLab n'a pas d'encodeur, ses broches ne
+    /// sont pas les notres.
+    fn poser_l_encodeur(&mut self) {
+        if self.machine.periph.display.my_lab {
+            return;
         }
-        for phase in phases {
-            self.phases_encodeur.push_back(phase);
+        let (voie1, voie2) = self.encodeur.niveaux(self.machine.cpu.cycles);
+        for (broche, haute) in [(Machine::ENCODEUR_1, voie1), (Machine::ENCODEUR_2, voie2)] {
+            if self.machine.broche_basse(broche) != haute {
+                continue;
+            }
+            if haute {
+                self.machine.relacher(broche);
+            } else {
+                self.machine.appuyer(broche);
+            }
         }
     }
 
@@ -1030,14 +1048,14 @@ impl TamagotchiApp {
     fn appliquer_entrees(&mut self) {
         let reveil_demande = !self.appuis.is_empty()
             || !self.maintenus.is_empty()
-            || !self.phases_encodeur.is_empty();
+            || self.encodeur.actif();
         if reveil_demande && self.machine.reveiller_par_broche() {
             // Le reset remet le compteur de cycles a zero. Les echeances des
             // impulsions appartenaient a l'ancien compteur et resteraient
             // sinon actives pendant une duree demesuree.
             self.appuis.clear();
             self.maintenus.clear();
-            self.phases_encodeur.clear();
+            self.encodeur.vider();
             for broche in Self::COMMANDES {
                 self.machine.relacher(broche);
             }
@@ -1059,18 +1077,7 @@ impl TamagotchiApp {
         // vider ici laisse les trois alimenter la tranche suivante, et un
         // bouton relache cesse bien de tenir sa broche.
         self.maintenus.clear();
-        if let Some((voie1, voie2)) = self.phases_encodeur.pop_front() {
-            if voie1 {
-                self.machine.relacher(Machine::ENCODEUR_1);
-            } else {
-                self.machine.appuyer(Machine::ENCODEUR_1);
-            }
-            if voie2 {
-                self.machine.relacher(Machine::ENCODEUR_2);
-            } else {
-                self.machine.appuyer(Machine::ENCODEUR_2);
-            }
-        }
+        self.poser_l_encodeur();
     }
 
     /// Revient a l'instantane precedent.
@@ -1082,7 +1089,7 @@ impl TamagotchiApp {
                 self.appuis.clear();
                 self.maintenus.clear();
                 self.tenus_distants.clear();
-                self.phases_encodeur.clear();
+                self.encodeur.vider();
                 self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
                 self.status_msg = Some(format!("{} {} {}.", self.i18n.choisir("Retour a", "Restored at"), cycles, self.i18n.choisir("pas executes", "executed steps")));
             }
@@ -1112,7 +1119,7 @@ impl TamagotchiApp {
         self.appuis.clear();
         self.maintenus.clear();
         self.tenus_distants.clear();
-        self.phases_encodeur.clear();
+        self.encodeur.vider();
         // Le compteur de pas vient de sauter : repartir de la remet le debit
         // d'accord avec la realite au lieu d'afficher un chiffre absurde.
         self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
@@ -1571,18 +1578,29 @@ impl TamagotchiApp {
         }
         if commandes.molette_tournee != 0 {
             self.tourner_molette(commandes.molette_tournee);
-            // La molette garde son elan : les deux fleches de la fenetre
-            // continuent de defiler un instant apres le geste, comme sur la
-            // vraie, qui est crantee mais pas instantanee.
-            self.angle_molette += commandes.molette_tournee as f32 * 24.0;
         }
-        // Retour au repos, doux, pour que l'animation ne s'arrete pas net.
-        self.angle_molette *= 0.88;
-        if self.angle_molette.abs() < 0.01 {
-            self.angle_molette = 0.0;
+        // Tenue a la souris, la roue suit le pointeur strie pour strie. Sinon
+        // elle glisse jusqu'a son cran, celui ou la menent la molette de la
+        // souris ou le relachement d'une rotation.
+        if commandes.molette_saisie {
+            self.angle_molette += commandes.molette_glissement;
+            self.angle_molette_cible = self.angle_molette;
         } else {
-            ctx.request_repaint();
+            self.angle_molette_cible =
+                (self.angle_molette_cible + commandes.molette_tournee as f32).round();
+            let ecart = self.angle_molette_cible - self.angle_molette;
+            if ecart.abs() < 0.005 {
+                self.angle_molette = self.angle_molette_cible;
+            } else {
+                self.angle_molette += ecart * 0.35;
+                ctx.request_repaint();
+            }
         }
+        // Les stries ne voient que la partie fractionnaire : ramener les deux
+        // reperes pres de zero garde la precision sur une longue partie.
+        let tours = self.angle_molette_cible.floor();
+        self.angle_molette -= tours;
+        self.angle_molette_cible -= tours;
     }
 
     /// Dossier ou vit le papier de la console courante.
@@ -2406,7 +2424,7 @@ impl TamagotchiApp {
         self.appuis.clear();
         self.maintenus.clear();
         self.tenus_distants.clear();
-        self.phases_encodeur.clear();
+        self.encodeur.vider();
         self.historique.vider();
         self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
         self.status_msg = Some(format!("{} {}.", self.i18n.choisir("Console revenue a", "Console restored to"), quand));
@@ -3883,6 +3901,10 @@ impl eframe::App for TamagotchiApp {
                 let resultat = self.machine.run_frame();
                 let apres = self.machine.cpu.cycles;
                 self.cycles_emules += avance_du_coeur(avant, apres);
+                // Les phases d'un cran durent quelques millisecondes de
+                // console, une image en dure seize : les voies changent donc
+                // en cours de tranche, pas une fois par image.
+                self.poser_l_encodeur();
                 avant = apres;
                 if !matches!(resultat, crate::emulator::StepResult::Ok(_)) {
                     break;

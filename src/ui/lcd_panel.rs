@@ -44,6 +44,11 @@ pub struct Commandes {
     pub bouton_c: EtatBouton,
     pub molette: EtatBouton,
     pub molette_tournee: i32,
+    /// Course du pointeur sur la molette pendant cette image, en crans.
+    pub molette_glissement: f32,
+    /// La molette est tenue par une rotation a la souris : la roue dessinee
+    /// suit alors le pointeur.
+    pub molette_saisie: bool,
     /// Silhouette de la coque, en points, telle qu'elle vient d'etre dessinee.
     /// Elle sert a decouper la fenetre elle meme quand la carte graphique
     /// refuse de composer une transparence.
@@ -60,6 +65,8 @@ impl Default for Commandes {
             bouton_c: EtatBouton::default(),
             molette: EtatBouton::default(),
             molette_tournee: 0,
+            molette_glissement: 0.0,
+            molette_saisie: false,
             contour: Vec::new(),
             antenne: Rect::NOTHING,
         }
@@ -420,9 +427,10 @@ impl LcdPanel {
     /// L'ecran est une texture, pas seize mille rectangles : le tesseler a
     /// chaque image mangeait tout le temps qui devrait aller a l'emulation.
     ///
-    /// `angle_molette` sert a animer les deux fleches de la fenetre
-    /// transparente. C'est l'appelant qui le garde d'une image a l'autre, la
-    /// molette continuant de tourner un peu apres le geste.
+    /// `angle_molette` place les stries de la roue, en crans : une strie par
+    /// cran. C'est l'appelant qui le garde d'une image a l'autre, la roue
+    /// suivant le pointeur pendant une rotation et glissant jusqu'au cran
+    /// suivant apres un tour de molette de souris ou de clavier.
     pub fn render(
         ui: &mut Ui,
         available_rect: Rect,
@@ -1043,22 +1051,33 @@ impl LcdPanel {
             vec2(antenne.width() * 0.72, antenne.height() * 0.62),
         );
         let reponse = ui.allocate_rect(molette, Sense::click_and_drag());
-        let mut tourne = false;
-        if reponse.dragged() {
-            let dy = reponse.drag_delta().y;
-            if dy.abs() > 2.0 {
-                commandes.molette_tournee += if dy > 0.0 { 1 } else { -1 };
-                tourne = true;
-            }
-        }
         // La fenetre transparente est aussi un bouton, comme sur la console :
         // maintenue elle ouvre le laboratoire, breve elle vaut B dans certains
-        // menus. On ne compte pas l'appui pendant qu'on tourne, sinon chaque
-        // cran vaudrait aussi une pression.
-        if !tourne {
-            commandes.molette.maintenu |= reponse.is_pointer_button_down_on();
-        }
-        commandes.molette.clique |= reponse.clicked();
+        // menus. Le geste decide une fois pour toutes s'il s'agit d'un clic,
+        // d'un maintien ou d'une rotation : une rotation n'appuie jamais, et
+        // rien ne part vers la console avant que ce soit decide. Le nombre de
+        // crans suit la course du pointeur, un cran par strie, et non plus le
+        // nombre d'images ou il a bouge.
+        let (bouton, y, maintenant) = ui.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.interact_pos().map(|p| p.y),
+                i.time,
+            )
+        });
+        let appui = bouton && reponse.is_pointer_button_down_on();
+        let pas = (molette.height() * 0.14).max(6.0);
+        let (geste, tourne) = ui.ctx().data_mut(|d| {
+            let g = d.get_temp_mut_or_default::<crate::molette::Geste>(egui::Id::new(
+                "capybara_geste_molette",
+            ));
+            (g.avancer(appui, y, maintenant, pas), g.tourne())
+        });
+        commandes.molette_tournee += geste.crans;
+        commandes.molette_glissement += geste.glissement;
+        commandes.molette_saisie |= tourne;
+        commandes.molette.maintenu |= geste.maintenu;
+        commandes.molette.clique |= geste.clique;
         // La roue est ce qui deborde a droite de l'oeuf : c'est elle que la
         // decoupe de fenetre doit inclure, pas le rectangle d'accroche qui la
         // porte et qui est plus large qu'elle.
@@ -1105,7 +1124,7 @@ impl LcdPanel {
         const STRIES: usize = 9;
         let milieu = roue.center().y;
         let demi = roue.height() * 0.5;
-        let phase = (angle_molette * 0.012).rem_euclid(1.0);
+        let phase = angle_molette.rem_euclid(1.0);
         let x0 = roue.min.x + roue.width() * 0.20;
         let x1 = roue.max.x - roue.width() * 0.20;
         for i in 0..STRIES {
@@ -1442,6 +1461,7 @@ pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
 #[derive(Clone, Default)]
 struct AccumulateurMolette {
     cumul_points: f32,
+    cumul_lignes: f32,
     dernier_evenement: Option<f64>,
     dernier_cran: Option<f64>,
     dernier_sens: i32,
@@ -1454,12 +1474,26 @@ impl AccumulateurMolette {
 
     fn avancer(&mut self, lignes: f32, points: f32, maintenant: f64) -> i32 {
         if lignes != 0.0 {
-            let sens = if lignes > 0.0 { 1 } else { -1 };
+            // Chaque ligne vaut un cran, toutes comptees : une molette lancee
+            // en envoie plusieurs par image. Une molette sans crans en envoie
+            // des fractions, qui s'additionnent jusqu'a la ligne entiere. La
+            // file de l'encodeur borne ensuite ce que la console recoit.
+            let pause = self
+                .dernier_evenement
+                .is_some_and(|t| maintenant - t > Self::DELAI_PAUSE_S);
+            if pause || (self.cumul_lignes != 0.0 && self.cumul_lignes.signum() != lignes.signum()) {
+                self.cumul_lignes = 0.0;
+            }
             self.cumul_points = 0.0;
             self.dernier_evenement = Some(maintenant);
-            self.dernier_cran = Some(maintenant);
-            self.dernier_sens = sens;
-            return sens;
+            self.cumul_lignes += lignes;
+            let crans = self.cumul_lignes.trunc();
+            self.cumul_lignes -= crans;
+            if crans != 0.0 {
+                self.dernier_cran = Some(maintenant);
+                self.dernier_sens = crans.signum() as i32;
+            }
+            return crans as i32;
         }
         if points == 0.0 {
             return 0;
@@ -1523,6 +1557,17 @@ mod aspect_tests {
 
         // Inverser le sens repond sans attendre la fin du delai du sens oppose.
         assert_eq!(acc.avancer(0.0, -45.0, 1.30), -1);
+
+        // Plusieurs lignes dans la meme image comptent toutes.
+        let mut acc = AccumulateurMolette::default();
+        assert_eq!(acc.avancer(3.0, 0.0, 2.0), 3);
+        // Des fractions de ligne s'additionnent jusqu'au cran.
+        assert_eq!(acc.avancer(0.4, 0.0, 2.01), 0);
+        assert_eq!(acc.avancer(0.4, 0.0, 2.02), 0);
+        assert_eq!(acc.avancer(0.4, 0.0, 2.03), 1);
+        // Un reste ne survit pas a une pause.
+        assert_eq!(acc.avancer(0.4, 0.0, 3.0), 0);
+        assert_eq!(acc.avancer(0.4, 0.0, 4.0), 0);
     }
 
     #[test]
