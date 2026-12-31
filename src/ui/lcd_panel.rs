@@ -1058,20 +1058,25 @@ impl LcdPanel {
         // rien ne part vers la console avant que ce soit decide. Le nombre de
         // crans suit la course du pointeur, un cran par strie, et non plus le
         // nombre d'images ou il a bouge.
-        let (bouton, y, maintenant) = ui.input(|i| {
-            (
-                i.pointer.primary_down(),
-                i.pointer.interact_pos().map(|p| p.y),
-                i.time,
-            )
+        // Lu hors de la fermeture : `input` tient le verrou du contexte.
+        let passe = ui.ctx().cumulative_pass_nr();
+        let entree = ui.input(|i| {
+            let bouton = i.pointer.primary_down();
+            crate::molette::Entree {
+                appui: bouton && reponse.is_pointer_button_down_on(),
+                relache: !bouton,
+                clic: reponse.clicked(),
+                y: i.pointer.interact_pos().map(|p| p.y),
+                maintenant: i.time,
+                passe,
+            }
         });
-        let appui = bouton && reponse.is_pointer_button_down_on();
         let pas = (molette.height() * 0.14).max(6.0);
         let (geste, tourne) = ui.ctx().data_mut(|d| {
             let g = d.get_temp_mut_or_default::<crate::molette::Geste>(egui::Id::new(
                 "capybara_geste_molette",
             ));
-            (g.avancer(appui, y, maintenant, pas), g.tourne())
+            (g.avancer(entree, pas), g.tourne())
         });
         commandes.molette_tournee += geste.crans;
         commandes.molette_glissement += geste.glissement;

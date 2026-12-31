@@ -59,8 +59,10 @@ impl Encodeur {
         if self.en_attente != 0 && self.en_attente.signum() != crans.signum() {
             self.en_attente = 0;
         }
-        self.en_attente =
-            (self.en_attente + crans).clamp(-Self::ATTENTE_MAX, Self::ATTENTE_MAX);
+        self.en_attente = self
+            .en_attente
+            .saturating_add(crans)
+            .clamp(-Self::ATTENTE_MAX, Self::ATTENTE_MAX);
     }
 
     /// Vrai tant qu'un cran est en cours ou en attente.
@@ -148,10 +150,33 @@ enum Etat {
     Tenu,
 }
 
+/// Ce que le pointeur fait de la molette pendant une image.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Entree {
+    /// Le bouton principal est enfonce, et l'appui a commence sur la molette.
+    pub appui: bool,
+    /// Le bouton principal est releve. Un appui qui s'arrete sans qu'il le
+    /// soit a ete perdu, par exemple quand la molette a cesse d'etre dessinee :
+    /// ce n'est pas un clic.
+    pub relache: bool,
+    /// egui a vu un clic sur la molette. Un appui et son relachement peuvent
+    /// tomber dans la meme image, ce que fait un tapotement de pave tactile :
+    /// l'appui n'est alors jamais vu enfonce, seul ce clic en reste.
+    pub clic: bool,
+    /// Position verticale du pointeur, en points.
+    pub y: Option<f32>,
+    /// Temps de l'interface, en secondes.
+    pub maintenant: f64,
+    /// Numero de passe d'egui. Un trou dit que la molette n'a pas ete
+    /// dessinee entre-temps, et que le geste en cours ne vaut plus rien.
+    pub passe: u64,
+}
+
 /// Geste de la souris sur la molette dessinee.
 #[derive(Debug, Clone, Default)]
 pub struct Geste {
     etat: Etat,
+    derniere_passe: Option<u64>,
 }
 
 impl Geste {
@@ -163,20 +188,28 @@ impl Geste {
     /// roue avant de la tourner a le temps de bouger.
     pub const DELAI_MAINTIEN_S: f64 = 0.45;
 
-    /// Avance le geste d'une image.
-    ///
-    /// `appui` dit si le bouton principal est enfonce et que l'appui a
-    /// commence sur la molette, `y` donne la position du pointeur, `pas` la
-    /// course d'un cran en points.
-    pub fn avancer(&mut self, appui: bool, y: Option<f32>, maintenant: f64, pas: f32) -> Sortie {
+    /// Avance le geste d'une image, `pas` etant la course d'un cran en points.
+    pub fn avancer(&mut self, entree: Entree, pas: f32) -> Sortie {
+        let Entree { appui, relache, clic, y, maintenant, passe } = entree;
+        // Une molette qui n'a pas ete dessinee a l'image precedente a perdu
+        // son geste : on repart du repos plutot que de le finir a contretemps.
+        // Deux passes de la meme image se suivent, elles.
+        if self.derniere_passe.is_some_and(|p| passe > p + 1) {
+            self.etat = Etat::Repos;
+        }
+        self.derniere_passe = Some(passe);
+
         let pas = pas.max(1.0);
         let mut sortie = Sortie::default();
         self.etat = match (self.etat, appui, y) {
             (Etat::Repos, true, Some(y)) => Etat::Indecis { y0: y, t0: maintenant },
-            (Etat::Repos, _, _) => Etat::Repos,
+            (Etat::Repos, _, _) => {
+                sortie.clique = clic;
+                Etat::Repos
+            }
 
             (Etat::Indecis { .. }, false, _) => {
-                sortie.clique = true;
+                sortie.clique = relache;
                 Etat::Repos
             }
             (Etat::Indecis { y0, .. }, true, Some(y)) if (y - y0).abs() > Self::SEUIL_ROTATION => {
@@ -232,12 +265,17 @@ mod tests {
 
     const PAS: f32 = 16.0;
 
+    /// Une image ordinaire : le bouton releve quand il n'appuie pas.
+    fn image(appui: bool, y: f32, maintenant: f64, passe: u64) -> Entree {
+        Entree { appui, relache: !appui, clic: false, y: Some(y), maintenant, passe }
+    }
+
     /// Rejoue une suite d'images `(appui, y, temps)` et cumule les sorties.
     fn jouer(images: &[(bool, f32, f64)]) -> (i32, usize, usize) {
         let mut g = Geste::default();
         let (mut crans, mut tenues, mut clics) = (0, 0, 0);
-        for &(appui, y, t) in images {
-            let s = g.avancer(appui, Some(y), t, PAS);
+        for (n, &(appui, y, t)) in images.iter().enumerate() {
+            let s = g.avancer(image(appui, y, t, n as u64), PAS);
             crans += s.crans;
             tenues += s.maintenu as usize;
             clics += s.clique as usize;
@@ -316,12 +354,52 @@ mod tests {
     #[test]
     fn un_geste_commence_lentement_n_appuie_pas_avant_d_etre_decide() {
         let mut g = Geste::default();
-        let s = g.avancer(true, Some(50.0), 0.0, PAS);
+        let s = g.avancer(image(true, 50.0, 0.0, 0), PAS);
         assert!(!s.maintenu && !s.clique && s.crans == 0);
-        let s = g.avancer(true, Some(52.0), 0.2, PAS);
+        let s = g.avancer(image(true, 52.0, 0.2, 1), PAS);
         assert!(!s.maintenu, "rien ne part pendant l'indecision");
-        let s = g.avancer(true, Some(60.0), 0.3, PAS);
+        let s = g.avancer(image(true, 60.0, 0.3, 2), PAS);
         assert!(!s.maintenu && g.tourne());
+    }
+
+    #[test]
+    fn un_tapotement_dans_une_seule_image_est_un_clic() {
+        // Appui et relachement dans la meme image : l'appui n'est jamais vu.
+        let mut g = Geste::default();
+        let tape = Entree { clic: true, ..image(false, 50.0, 0.0, 0) };
+        assert!(g.avancer(tape, PAS).clique);
+        // Le clic qu'egui signale au relachement d'un appui vu n'en fait pas
+        // un second.
+        let mut g = Geste::default();
+        assert!(!g.avancer(image(true, 50.0, 0.0, 0), PAS).clique);
+        let relache = Entree { clic: true, ..image(false, 50.0, 0.1, 1) };
+        assert!(g.avancer(relache, PAS).clique);
+        assert!(!g.avancer(image(false, 50.0, 0.12, 2), PAS).clique);
+    }
+
+    #[test]
+    fn un_appui_perdu_sans_relachement_n_est_pas_un_clic() {
+        let mut g = Geste::default();
+        g.avancer(image(true, 50.0, 0.0, 0), PAS);
+        // Le bouton est toujours enfonce, mais l'appui n'est plus sur la
+        // molette : le geste s'arrete sans rien envoyer.
+        let perdu = Entree { relache: false, ..image(false, 50.0, 0.1, 1) };
+        assert_eq!(g.avancer(perdu, PAS), Sortie::default());
+    }
+
+    #[test]
+    fn une_molette_qui_n_a_pas_ete_dessinee_oublie_son_geste() {
+        let mut g = Geste::default();
+        g.avancer(image(true, 50.0, 0.0, 0), PAS);
+        // Revenue dix passes plus tard, bouton releve : pas de clic tardif.
+        assert_eq!(g.avancer(image(false, 50.0, 2.0, 10), PAS), Sortie::default());
+        // Un maintien interrompu ne reprend pas tout seul.
+        let mut g = Geste::default();
+        for n in 0..20 {
+            g.avancer(image(true, 50.0, n as f64 * 0.05, n), PAS);
+        }
+        let s = g.avancer(image(true, 50.0, 3.0, 40), PAS);
+        assert!(!s.maintenu, "le maintien repart de l'indecision");
     }
 
     #[test]

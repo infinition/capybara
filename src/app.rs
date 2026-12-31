@@ -331,9 +331,10 @@ pub struct TamagotchiApp {
     /// Derniere recopie de la sauvegarde sur le disque. Le jeu ecrit sa flash
     /// souvent ; on espace les ecritures pour ne pas marteler le disque.
     pub derniere_ecriture: std::time::Instant,
-    /// Position des stries de la roue dessinee, en crans, et celle vers
-    /// laquelle elle glisse. Elles ne servent qu'au dessin.
+    /// Position des stries de la roue dessinee, en crans. Elle ne sert qu'au
+    /// dessin.
     pub angle_molette: f32,
+    /// Cran vers lequel la roue dessinee glisse quand on ne la tient pas.
     pub angle_molette_cible: f32,
     /// Vitesse d'ecoulement du temps de la console, 1 pour le temps reel.
     ///
@@ -1015,8 +1016,13 @@ impl TamagotchiApp {
     /// Appele apres chaque morceau de la tranche : il ne touche une broche que
     /// si son niveau doit changer. Le MyLab n'a pas d'encodeur, ses broches ne
     /// sont pas les notres.
+    ///
+    /// En veille profonde, tirer une voie rallumerait la console au milieu de
+    /// la tranche, sans que les impulsions en cours, comptees sur l'ancien
+    /// compteur de cycles, soient oubliees. Le reveil revient donc a
+    /// `appliquer_entrees`, en debut d'image, qui fait ce menage.
     fn poser_l_encodeur(&mut self) {
-        if self.machine.periph.display.my_lab {
+        if self.machine.periph.display.my_lab || self.machine.en_veille_profonde() {
             return;
         }
         let (voie1, voie2) = self.encodeur.niveaux(self.machine.cpu.cycles);
