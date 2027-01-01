@@ -536,10 +536,7 @@ impl TamagotchiApp {
             );
             ui.horizontal_wrapped(|ui| {
                 if let Some(ref dir) = dossier {
-                    if ui
-                        .button(self.i18n.choisir("Image...", "Image..."))
-                        .clicked()
-                    {
+                    if ui.button(self.i18n.t("look.faceplate_import")).clicked() {
                         if let Some(chemin) = choisir_une_image(&self.i18n) {
                             match crate::gui::fond::adopter_image(&chemin, dir, "fond") {
                                 Ok(nom) => {
@@ -569,8 +566,13 @@ impl TamagotchiApp {
                 }
                 if let Some(ref gabarit) = gabarit_faceplate {
                     if ui.button(self.i18n.t("look.template_dl")).clicked() {
+                        let nom_gabarit = if self.machine.periph.display.my_lab {
+                            "capybara-mylab-faceplate-template.png"
+                        } else {
+                            "capybara-paradise-faceplate-template.png"
+                        };
                         if let Some(dest) = rfd::FileDialog::new()
-                            .set_file_name("capybara-faceplate-template.png")
+                            .set_file_name(nom_gabarit)
                             .add_filter("PNG", &["png"])
                             .save_file()
                         {

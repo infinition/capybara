@@ -299,5 +299,8 @@
   "look.builtin": "Coques intégrées",
   "look.classic_hint": "Pour personnaliser toutes les couleurs, calques, boutons et reliefs, passez sur une coque classique.",
   "look.credit_prefix": "Illustrations Paradise par",
-  "look.credit_suffix": "(merci pour sa contribution)."
+  "look.credit_suffix": "(merci pour sa contribution).",
+  "look.faceplate_import": "Importer une faceplate...",
+  "look.editing_console": "Console : {name}",
+  "look.classic_desc": "Coques dessinées, plus simples et entièrement personnalisables dans « Sur mesure » : couleurs, transparence, reliefs, taille de l'écran et des boutons, ou images et masques libres."
 }

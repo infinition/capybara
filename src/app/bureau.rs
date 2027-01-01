@@ -674,6 +674,39 @@ impl TamagotchiApp {
                                         }
                                     }
                                 });
+                        } else if o == Personnalisation {
+                            let nom_console = if !self.load_path_input.is_empty() {
+                                edition(Path::new(&self.load_path_input)).0
+                            } else if self.machine.periph.display.my_lab {
+                                "MyLab".to_string()
+                            } else {
+                                self.shell_color.nom().to_string()
+                            };
+                            let texte = self
+                                .i18n
+                                .t_args("look.editing_console", &[("name", &nom_console)]);
+                            let rep = Frame::NONE
+                                .fill(SURFACE)
+                                .stroke(Stroke::new(1.0_f32, TRAIT))
+                                .corner_radius(CornerRadius::same(11))
+                                .inner_margin(egui::Margin::symmetric(12, 5))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(texte)
+                                            .size(13.5)
+                                            .strong()
+                                            .color(VIOLET),
+                                    );
+                                })
+                                .response;
+                            if !self.load_path_input.is_empty() {
+                                let fichier = Path::new(&self.load_path_input)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                rep.on_hover_text(fichier);
+                            }
                         }
                     });
                 });
@@ -1390,6 +1423,7 @@ impl TamagotchiApp {
                 }
             }
             1 => {
+                info(ui, self.i18n.t("look.classic_desc"));
                 let (n, w) = colonnes(ui, 125., 2);
                 for range in ShellColor::TOUTES.chunks(n) {
                     ui.horizontal(|ui| {

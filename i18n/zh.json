@@ -299,5 +299,8 @@
   "look.builtin": "内置外壳",
   "look.classic_hint": "如需自定义所有颜色、图层、按键和立体感，请切换到经典外壳。",
   "look.credit_prefix": "Paradise 外壳插画作者：",
-  "look.credit_suffix": "（感谢贡献）。"
+  "look.credit_suffix": "（感谢贡献）。",
+  "look.faceplate_import": "导入面板...",
+  "look.editing_console": "当前主机：{name}",
+  "look.classic_desc": "更简洁的绘制外壳，可在「自定义」中自由调整每个部件的颜色、透明度、立体感、屏幕与按键尺寸，以及自定义图片和蒙版。"
 }

@@ -1334,9 +1334,135 @@ fn decouper_coque_mylab(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         Pos2::new((lx1 + 1) as f32 / wf, (ly1 + 1) as f32 / hf),
     );
 
+    // Extrait la faceplate en etoile de My Lab par remplissage depuis le centre
+    // du LCD jusqu'au contour sombre de l'etoile (luma < 178 hors cadre LCD).
+    let total = (w * h) as usize;
+    let raw = rgba.as_raw();
+    let bezel_x0 = lx0.saturating_sub(10);
+    let bezel_y0 = ly0.saturating_sub(10);
+    let bezel_x1 = (lx1 + 10).min(w - 1);
+    let bezel_y1 = (ly1 + 10).min(h - 1);
+    let mut dark = vec![false; total];
+    for y in 0..h {
+        for x in 0..w {
+            if x >= bezel_x0 && x <= bezel_x1 && y >= bezel_y0 && y <= bezel_y1 {
+                continue;
+            }
+            let idx = (y * w + x) as usize;
+            let off = idx * 4;
+            if raw[off + 3] < 20 {
+                dark[idx] = true;
+                continue;
+            }
+            let luma = (raw[off] as u32 * 299
+                + raw[off + 1] as u32 * 587
+                + raw[off + 2] as u32 * 114)
+                / 1000;
+            if luma < 178 {
+                dark[idx] = true;
+            }
+        }
+    }
+    let mut paroi = dark.clone();
+    for y in 1..(h - 1) {
+        for x in 1..(w - 1) {
+            if dark[(y * w + x) as usize] {
+                paroi[(y * w + x + 1) as usize] = true;
+                paroi[(y * w + x - 1) as usize] = true;
+                paroi[((y + 1) * w + x) as usize] = true;
+                paroi[((y - 1) * w + x) as usize] = true;
+            }
+        }
+    }
+    let mut face_mask = vec![false; total];
+    let mut file = VecDeque::new();
+    face_mask[(cy * w + cx) as usize] = true;
+    file.push_back((cx, cy));
+    let (mut fx0, mut fx1, mut fy0, mut fy1) = (cx, cx, cy, cy);
+    let mut fuite = false;
+    while let Some((px, py)) = file.pop_front() {
+        if px == 0 || py == 0 || px + 1 >= w || py + 1 >= h {
+            fuite = true;
+            break;
+        }
+        fx0 = fx0.min(px);
+        fx1 = fx1.max(px);
+        fy0 = fy0.min(py);
+        fy1 = fy1.max(py);
+        for (nx, ny) in [(px + 1, py), (px - 1, py), (px, py + 1), (px, py - 1)] {
+            let ni = (ny * w + nx) as usize;
+            if !face_mask[ni] && !paroi[ni] {
+                face_mask[ni] = true;
+                file.push_back((nx, ny));
+            }
+        }
+    }
+
     // Extrait les 3 boutons ronds turquoise en arc (A, B, C) et peint un
     // logement sombre dessous pour qu'ils s'enfoncent proprement a l'appui.
     let mut corps_img = rgba.clone();
+    let (faceplate, faceplate_masque, faceplate_gabarit) = if !fuite && fx1 > fx0 + lw {
+        let dil: i32 = 3;
+        let mut face_mask_dil = vec![false; total];
+        for y in fy0..=fy1 {
+            for x in fx0..=fx1 {
+                if face_mask[(y * w + x) as usize] {
+                    let y_min = (y as i32 - dil).max(0) as u32;
+                    let y_max = (y as i32 + dil).min(h as i32 - 1) as u32;
+                    let x_min = (x as i32 - dil).max(0) as u32;
+                    let x_max = (x as i32 + dil).min(w as i32 - 1) as u32;
+                    for yy in y_min..=y_max {
+                        let row = (yy * w) as usize;
+                        for xx in x_min..=x_max {
+                            face_mask_dil[row + xx as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Decoupe l'interieur de l'etoile dans `corps_img` (en gardant le contour
+        // sombre de l'etoile sur le corps) et deplace le decor d'origine dans
+        // le calque `faceplate_img` derriere le corps.
+        let mut faceplate_img = RgbaImage::new(w, h);
+        for y in fy0.saturating_sub(dil as u32)..=(fy1 + dil as u32).min(h - 1) {
+            for x in fx0.saturating_sub(dil as u32)..=(fx1 + dil as u32).min(w - 1) {
+                let idx = (y * w + x) as usize;
+                if face_mask_dil[idx] {
+                    faceplate_img.put_pixel(x, y, *rgba.get_pixel(x, y));
+                }
+                if face_mask[idx] {
+                    corps_img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                }
+            }
+        }
+        let fw_px = fx1.saturating_sub(fx0) + 1;
+        let fh_px = fy1.saturating_sub(fy0) + 1;
+        let side = (fw_px.max(fh_px) + (dil as u32) * 2 + 8).min(w.min(h));
+        let fcx = (fx0 + fx1) / 2;
+        let fcy = (fy0 + fy1) / 2;
+        let bx0 = fcx.saturating_sub(side / 2).min(w.saturating_sub(side));
+        let by0 = fcy.saturating_sub(side / 2).min(h.saturating_sub(side));
+        let (masque, gabarit) = construire_masque_et_gabarit(
+            w,
+            h,
+            &face_mask,
+            &face_mask_dil,
+            (bx0, by0, side),
+            (lx0, ly0, lx1, ly1),
+        );
+        let face_rect = Rect::from_min_max(
+            Pos2::new(bx0 as f32 / wf, by0 as f32 / hf),
+            Pos2::new((bx0 + side) as f32 / wf, (by0 + side) as f32 / hf),
+        );
+        (
+            Some((faceplate_img, face_rect)),
+            Some(masque),
+            Some(gabarit),
+        )
+    } else {
+        (None, None, None)
+    };
+
     let centres_norm = [(0.3113_f32, 0.8247_f32), (0.4990, 0.8720), (0.6880, 0.8260)];
     let rayon = wf * 0.044;
     let boutons: [(RgbaImage, Rect); 3] = std::array::from_fn(|idx| {
@@ -1371,9 +1497,9 @@ fn decouper_coque_mylab(rgba: &RgbaImage) -> Option<DecoupeBrute> {
 
     Some(DecoupeBrute {
         corps: corps_img,
-        faceplate: None,
-        faceplate_masque: None,
-        faceplate_gabarit: None,
+        faceplate,
+        faceplate_masque,
+        faceplate_gabarit,
         lcd_rect,
         apercu: rgba.clone(),
         boutons,
@@ -1399,13 +1525,13 @@ mod tests {
             } else {
                 let (ref frames, _) = d.molette.expect("Paradise doit avoir une molette");
                 assert_eq!(frames.len(), FRAMES_MOLETTE);
-                assert!(d.faceplate.is_some(), "{} doit avoir une faceplate separee", coque.id);
-                let masque = d.faceplate_masque.expect("masque faceplate manquant");
-                let gabarit = d.faceplate_gabarit.expect("gabarit faceplate manquant");
-                assert_eq!(masque.width(), masque.height());
-                assert_eq!(gabarit.width(), gabarit.height());
-                assert_eq!(masque.dimensions(), gabarit.dimensions());
             }
+            assert!(d.faceplate.is_some(), "{} doit avoir une faceplate separee", coque.id);
+            let masque = d.faceplate_masque.expect("masque faceplate manquant");
+            let gabarit = d.faceplate_gabarit.expect("gabarit faceplate manquant");
+            assert_eq!(masque.width(), masque.height());
+            assert_eq!(gabarit.width(), gabarit.height());
+            assert_eq!(masque.dimensions(), gabarit.dimensions());
         }
     }
 

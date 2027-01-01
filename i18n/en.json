@@ -299,5 +299,8 @@
   "look.builtin": "Built-in shells",
   "look.classic_hint": "To customize all colors, layers, buttons, and depth, switch to a classic shell.",
   "look.credit_prefix": "Paradise shell artwork by",
-  "look.credit_suffix": "(thank you for contributing)."
+  "look.credit_suffix": "(thank you for contributing).",
+  "look.faceplate_import": "Import faceplate...",
+  "look.editing_console": "Console: {name}",
+  "look.classic_desc": "Simpler vector shells that are fully customizable under Customize: colors for every part, transparency, depth, screen and button sizing, plus custom images and masks."
 }
