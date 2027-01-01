@@ -619,6 +619,7 @@ impl TamagotchiApp {
                         }
                     });
                 }
+                let mut contenu = ui.available_rect_before_wrap();
                 let avec_console =
                     !matches!(o, Accueil | Personnalisation) && self.machine.empreinte.is_some();
                 if avec_console {
@@ -633,11 +634,15 @@ impl TamagotchiApp {
                                 .id_salt("console-droite"),
                         );
                         self.moniteur(&mut panneau, false);
-                        ui.set_max_width(zone.width() - largeur - 18.);
+                        contenu.max.x = droite.left() - 18.;
                     } else if zone.height() > 246. {
                         self.moniteur(ui, true);
+                        contenu = ui.available_rect_before_wrap();
                     }
                 }
+                let mut page = ui.new_child(egui::UiBuilder::new().max_rect(contenu).id_salt("contenu"));
+                page.set_clip_rect(contenu.intersect(ui.clip_rect()));
+                let ui = &mut page;
                 if let Some(message) = &self.espace.information {
                     badge(ui, message.clone());
                 }
