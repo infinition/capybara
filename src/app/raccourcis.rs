@@ -60,7 +60,15 @@ impl TamagotchiApp {
                 if let Some(path) = self.reprises.chemin_du_point(i) {
                     let p = &self.reprises.points()[i];
                     self.espace.vues.entry(path.clone()).or_insert_with(|| {
-                        parties::Vue::lire(ui.ctx(), &path, p.scene, p.precedente)
+                        parties::Vue::lire(
+                            ui.ctx(),
+                            &path,
+                            p.scene,
+                            p.precedente,
+                            &self.machine.bus.flash.data,
+                            self.machine.edition,
+                            self.machine.periph.display.my_lab,
+                        )
                     });
                 }
                 ui.close();

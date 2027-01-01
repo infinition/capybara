@@ -60,7 +60,7 @@ fn delta_vers_heure(h: HorlogeJeu, heure_cible: u16) -> i64 {
 }
 
 impl TamagotchiApp {
-    fn assurer_catalogue(&mut self) {
+    pub(super) fn assurer_catalogue(&mut self) {
         let Some(ref emp) = self.machine.empreinte else {
             return;
         };
@@ -78,6 +78,7 @@ impl TamagotchiApp {
         self.espace.portraits.clear();
         self.espace.icones_objets.clear();
         self.espace.icones_arc2.clear();
+        self.espace.resumes_slots.clear();
         self.espace.categorie_objets = 0;
         self.espace.sac_seulement = false;
         self.espace.catalogue_cle = cle;
@@ -131,7 +132,12 @@ impl TamagotchiApp {
         tex
     }
 
-    fn portrait_texture(&mut self, ctx: &Context, id: u16, pal_set: usize) -> Option<TextureHandle> {
+    pub(super) fn portrait_texture(
+        &mut self,
+        ctx: &Context,
+        id: u16,
+        pal_set: usize,
+    ) -> Option<TextureHandle> {
         let cle = (id, pal_set);
         if let Some(t) = self.espace.portraits.get(&cle) {
             return Some(t.clone());

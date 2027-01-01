@@ -59,6 +59,10 @@ pub(super) struct Espace {
     pub portraits: std::collections::HashMap<(u16, usize), egui::TextureHandle>,
     pub icones_objets: std::collections::HashMap<u16, Option<egui::TextureHandle>>,
     pub icones_arc2: std::collections::HashMap<(usize, u16), Option<egui::TextureHandle>>,
+    pub resumes_slots: std::collections::HashMap<
+        PathBuf,
+        (Option<std::time::SystemTime>, Option<crate::emulator::compagnon::ResumeTama>),
+    >,
     pub filtre_famille: Option<FamilleConsole>,
     pub survol_moniteur_depuis: Option<f64>,
     pub information: Option<String>,

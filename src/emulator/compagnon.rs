@@ -5,6 +5,8 @@
 //! avec verification systematique des tables flash, des sommes CRC-16/ARC des
 //! pages de reglages et des sommes de controle des enregistrements 16 Ko.
 
+use std::collections::BTreeMap;
+
 use super::catalogue::{self, ObjetArc2};
 use super::etat::PAGE_FLASH;
 use super::{Edition, Machine};
@@ -1032,6 +1034,144 @@ pub fn synchroniser_horloge_mylab(
 // ---------------------------------------------------------------------------
 // Paradise : inspection complete et editions
 // ---------------------------------------------------------------------------
+
+/// Resume leger de l'etat du Tama extrait d'un jeu de pages flash (sauvegarde ou instantane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeTama {
+    pub id: u16,
+    pub stage: u8,
+    pub vivant: bool,
+    pub niveau: u8,
+    pub faim: u8,
+    pub bonheur: u8,
+    pub age: u16,
+    pub malade: u8,
+    pub caca: u8,
+    pub couleur_corps: u8,
+    pub points: u32,
+    pub est_mylab: bool,
+    pub tresors_mylab: usize,
+}
+
+fn lire_page_mixte<'a>(
+    pages: &'a BTreeMap<usize, Vec<u8>>,
+    flash_base: &'a [u8],
+    addr: usize,
+) -> Option<&'a [u8]> {
+    if let Some(p) = pages.get(&(addr / PAGE_FLASH)) {
+        if p.len() >= PAGE_FLASH {
+            return Some(&p[..PAGE_FLASH]);
+        }
+    }
+    flash_base.get(addr..addr + PAGE_FLASH)
+}
+
+/// Extrait un resume rapide du Tama a partir des pages modifiees d'une sauvegarde
+/// (.tamasave) ou d'un instantane (.tamastate), sans copier les 16 Mo de flash.
+pub fn resumer_pages(
+    pages: &BTreeMap<usize, Vec<u8>>,
+    flash_base: &[u8],
+    edition: Edition,
+    est_mylab: bool,
+) -> Option<ResumeTama> {
+    if est_mylab {
+        let mut meilleur: Option<(u32, &[u8])> = None;
+        for &addr in &MYLAB_SETTINGS {
+            let Some(p) = lire_page_mixte(pages, flash_base, addr) else {
+                continue;
+            };
+            if !page_valide(p) {
+                continue;
+            }
+            let gen = lire_u32(p, MYLAB_GENERATION)?;
+            if meilleur.as_ref().is_none_or(|(g, _)| gen >= *g) {
+                meilleur = Some((gen, p));
+            }
+        }
+        let (_, p) = meilleur?;
+        let points = lire_u32(p, MYLAB_POINTS)?;
+        let niveau = p[MYLAB_LEVEL];
+        let tresors = lire_u32(p, MYLAB_TREASURES).unwrap_or(0);
+        let tresors_mylab = (tresors & ((1u32 << 30) - 1)).count_ones() as usize;
+        return Some(ResumeTama {
+            id: 0,
+            stage: 0,
+            vivant: true,
+            niveau,
+            faim: 0,
+            bonheur: 0,
+            age: 0,
+            malade: 0,
+            caca: 0,
+            couleur_corps: 0,
+            points,
+            est_mylab: true,
+            tresors_mylab,
+        });
+    }
+
+    let lay = layout_pour(edition)?;
+    let page = if lay.famille == FamilleParadise::Neon {
+        let mut meilleur: Option<(u32, &[u8])> = None;
+        for &addr in &NEON_SETTINGS {
+            let Some(p) = lire_page_mixte(pages, flash_base, addr) else {
+                continue;
+            };
+            if !page_valide(p) {
+                continue;
+            }
+            let gen = lire_u32(p, NEON_GENERATION)?;
+            if meilleur.as_ref().is_none_or(|(g, _)| gen >= *g) {
+                meilleur = Some((gen, p));
+            }
+        }
+        meilleur?.1
+    } else {
+        let mut trouvee = None;
+        for addr in [SET_A, SET_B] {
+            if let Some(p) = lire_page_mixte(pages, flash_base, addr) {
+                if page_valide(p) {
+                    trouvee = Some(p);
+                    break;
+                }
+            }
+        }
+        trouvee?
+    };
+
+    let t = lay.tama;
+    let points = lire_u32(page, lay.points)?;
+    let niveau = page[lay.level] & 15;
+    let id = lire_u16(page, t + 4)?;
+    let age = lire_u16(page, t + 0xC)?;
+    let malade = page[t + 0x10];
+    let stage = (page[t + 0x18] >> 2) & 7;
+    let couleur_corps = page[t + 0x19] & 31;
+    let faim = page[t + 0x1C];
+    let bonheur = page[t + 0x1D];
+    let caca = page[lay.poop];
+    let vivant = id > 0 && id < 0xFFFF && (2..=5).contains(&stage);
+    Some(ResumeTama {
+        id,
+        stage,
+        vivant,
+        niveau,
+        faim,
+        bonheur,
+        age,
+        malade,
+        caca,
+        couleur_corps,
+        points,
+        est_mylab: false,
+        tresors_mylab: 0,
+    })
+}
+
+/// Extrait le resume du Tama directement depuis la flash courante de la console.
+pub fn resumer_flash(flash: &[u8], edition: Edition, est_mylab: bool) -> Option<ResumeTama> {
+    resumer_pages(&BTreeMap::new(), flash, edition, est_mylab)
+}
 
 /// Inspecte la sauvegarde Paradise presente en flash (toutes editions Paradise).
 pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
@@ -2228,6 +2368,21 @@ mod tests {
             let p = supprimer_etoile(&flash, edition, 0).unwrap();
             appliquer_brut(&mut flash, &p);
             assert!(inspecter(&flash, edition).unwrap().etoiles.is_empty());
+
+            // 8. Resume rapide depuis pages eparses (tamasave / tamastate)
+            let res_direct = resumer_flash(&flash, edition, false).unwrap();
+            let mut epars = BTreeMap::new();
+            for addr in if lay.famille == FamilleParadise::Neon {
+                NEON_SETTINGS.as_slice()
+            } else {
+                &[SET_A, SET_B][..]
+            } {
+                epars.insert(*addr / PAGE_FLASH, flash[*addr..*addr + PAGE_FLASH].to_vec());
+            }
+            let res_epars = resumer_pages(&epars, &[], edition, false).unwrap();
+            assert_eq!(res_direct, res_epars);
+            assert_eq!(res_epars.id, 3139);
+            assert_eq!(res_epars.niveau, 8);
         }
     }
 

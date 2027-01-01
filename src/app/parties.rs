@@ -1,5 +1,5 @@
 use super::{bureau::*, *};
-use crate::emulator::{etat::Instantane, reprises, sauvegarde};
+use crate::emulator::{compagnon, etat::Instantane, reprises, sauvegarde};
 use egui::{vec2, RichText, Ui};
 use std::path::Path;
 const ETATS: [&str; 6] = [
@@ -15,6 +15,7 @@ pub(super) struct Vue {
     note: usize,
     scene: Option<u16>,
     precedente: Option<u16>,
+    resume: Option<compagnon::ResumeTama>,
 }
 pub(super) fn etat(scene: &str) -> Option<&'static str> {
     match scene {
@@ -38,10 +39,15 @@ impl Vue {
         path: &Path,
         mut scene: Option<u16>,
         mut precedente: Option<u16>,
+        flash_base: &[u8],
+        edition: crate::emulator::Edition,
+        est_mylab: bool,
     ) -> Self {
         let image = path.with_extension("preview.png");
-        if precedente.is_none() {
-            if let Ok(ancien) = Instantane::lire(path) {
+        let mut resume = None;
+        if let Ok(ancien) = Instantane::lire(path) {
+            resume = compagnon::resumer_pages(&ancien.pages_flash, flash_base, edition, est_mylab);
+            if precedente.is_none() {
                 (scene, precedente) = reprises::apercu(&ancien, path).unzip();
             }
         }
@@ -54,6 +60,7 @@ impl Vue {
             note,
             scene,
             precedente,
+            resume,
             image: illustrations::texture(ctx, &image, 320),
         }
     }
@@ -97,6 +104,123 @@ impl Vue {
     }
 }
 impl TamagotchiApp {
+    fn resume_emplacement(&mut self, emp: &str, nom: &str) -> Option<compagnon::ResumeTama> {
+        let est_mylab = self.machine.periph.display.my_lab;
+        if self.emplacement_choisi == nom {
+            return compagnon::resumer_flash(
+                &self.machine.bus.flash.data,
+                self.machine.edition,
+                est_mylab,
+            );
+        }
+        let chemin = sauvegarde::chemin(emp, nom);
+        let mtime = std::fs::metadata(&chemin).ok().and_then(|m| m.modified().ok());
+        if let Some((cached_mtime, cached_res)) = self.espace.resumes_slots.get(&chemin) {
+            if *cached_mtime == mtime {
+                return *cached_res;
+            }
+        }
+        let res = sauvegarde::Sauvegarde::lire(&chemin).ok().and_then(|sav| {
+            compagnon::resumer_pages(
+                &sav.pages,
+                &self.machine.bus.flash.data,
+                self.machine.edition,
+                est_mylab,
+            )
+        });
+        self.espace.resumes_slots.insert(chemin, (mtime, res));
+        res
+    }
+
+    fn afficher_fiche_tama(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &Context,
+        resume: compagnon::ResumeTama,
+        taille_portrait: f32,
+    ) {
+        if resume.est_mylab {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(
+                        self.i18n
+                            .t_args("bonus.mylab_level", &[("lvl", &resume.niveau.to_string())]),
+                    )
+                    .strong(),
+                );
+                badge(
+                    ui,
+                    self.i18n
+                        .t_args("gp.balance", &[("n", &resume.points.to_string())]),
+                );
+                badge(
+                    ui,
+                    self.i18n.t_args(
+                        "bonus.mylab_treasures",
+                        &[("done", &resume.tresors_mylab.to_string())],
+                    ),
+                );
+            });
+            return;
+        }
+        let nom_tama = self.espace.catalogue.nom_personnage(resume.id);
+        let portrait = if resume.vivant {
+            self.portrait_texture(ctx, resume.id, (resume.couleur_corps as usize).min(15))
+        } else {
+            None
+        };
+        ui.horizontal_top(|ui| {
+            if let Some(tex) = portrait {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(19, 17, 29))
+                    .corner_radius(8.)
+                    .inner_margin(egui::Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.image((tex.id(), vec2(taille_portrait, taille_portrait)));
+                    });
+            }
+            ui.vertical(|ui| {
+                if resume.vivant {
+                    ui.label(
+                        RichText::new(format!("{nom_tama} (#{})", resume.id))
+                            .strong()
+                            .size(if taille_portrait >= 48. { 15. } else { 13.5 }),
+                    );
+                }
+                ui.label(self.i18n.t_args(
+                    "bonus.stats",
+                    &[
+                        ("lvl", &resume.niveau.to_string()),
+                        ("hunger", &resume.faim.to_string()),
+                        ("happy", &resume.bonheur.to_string()),
+                        ("age", &resume.age.to_string()),
+                    ],
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    badge(
+                        ui,
+                        self.i18n.t(if !resume.vivant {
+                            "save.dead"
+                        } else if resume.malade != 0 {
+                            "bonus.sick"
+                        } else {
+                            "bonus.healthy"
+                        }),
+                    );
+                    if resume.caca > 0 {
+                        badge(
+                            ui,
+                            self.i18n.t_args(
+                                "bonus.poop_count",
+                                &[("n", &resume.caca.to_string())],
+                            ),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
     pub(super) fn parties(&mut self, ui: &mut Ui) {
         let Some(emp) = self.machine.empreinte.clone() else {
             carte(ui, |ui| {
@@ -107,6 +231,8 @@ impl TamagotchiApp {
             });
             return;
         };
+        let ctx = ui.ctx().clone();
+        self.assurer_catalogue();
         carte(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 titre(ui, self.i18n.t("save.slot"));
@@ -123,12 +249,32 @@ impl TamagotchiApp {
             if !self.emplacement_choisi.is_empty() && !noms.contains(&self.emplacement_choisi) {
                 noms.insert(0, self.emplacement_choisi.clone());
             }
+            let mut a_ouvrir: Option<String> = None;
             ui.horizontal_wrapped(|ui| {
-                for nom in noms {
-                    let selection = self.emplacement_choisi == nom;
-                    if ui.selectable_label(selection, &nom).clicked() && !selection {
-                        self.ouvrir_emplacement(nom);
-                        self.espace.confirmation = None;
+                for nom in &noms {
+                    let selection = self.emplacement_choisi == *nom;
+                    let res_slot = self.resume_emplacement(&emp, nom);
+                    let rep = ui.selectable_label(selection, nom);
+                    if let Some(r) = res_slot {
+                        if !r.est_mylab && r.vivant {
+                            let nom_tama = self.espace.catalogue.nom_personnage(r.id);
+                            rep.clone().on_hover_text(format!(
+                                "{nom_tama} (#{})\n{}",
+                                r.id,
+                                self.i18n.t_args(
+                                    "bonus.stats",
+                                    &[
+                                        ("lvl", &r.niveau.to_string()),
+                                        ("hunger", &r.faim.to_string()),
+                                        ("happy", &r.bonheur.to_string()),
+                                        ("age", &r.age.to_string()),
+                                    ],
+                                )
+                            ));
+                        }
+                    }
+                    if rep.clicked() && !selection {
+                        a_ouvrir = Some(nom.clone());
                     }
                 }
                 if !self.emplacement_choisi.is_empty() {
@@ -144,6 +290,18 @@ impl TamagotchiApp {
                     });
                 }
             });
+            if let Some(nom) = a_ouvrir {
+                self.ouvrir_emplacement(nom);
+                self.espace.confirmation = None;
+            }
+            if !self.emplacement_choisi.is_empty() {
+                let nom_actif = self.emplacement_choisi.clone();
+                if let Some(resume) = self.resume_emplacement(&emp, &nom_actif) {
+                    ui.add_space(4.);
+                    self.afficher_fiche_tama(ui, &ctx, resume, 52.);
+                    ui.add_space(2.);
+                }
+            }
             if self.emplacement_choisi.is_empty() {
                 info(ui, self.i18n.t("home.unsaved"));
             } else {
@@ -156,6 +314,7 @@ impl TamagotchiApp {
                             image: None,
                             scene: None,
                             precedente: None,
+                            resume: None,
                             note: std::fs::read_to_string(&path)
                                 .ok()
                                 .and_then(|s| serde_json::from_str::<usize>(&s).ok())
@@ -248,23 +407,38 @@ impl TamagotchiApp {
         let mut presents = 0;
         let mut candidat = false;
         for i in ordre {
-            let point = &self.reprises.points()[i];
+            let (date, fichier, protege, pt_scene, pt_prec) = {
+                let point = &self.reprises.points()[i];
+                (
+                    point.quand.format(&self.i18n.t("save.date")).to_string(),
+                    point.fichier.clone(),
+                    point.protege,
+                    point.scene,
+                    point.precedente,
+                )
+            };
             let Some(path) = self.reprises.chemin_du_point(i) else {
                 continue;
             };
-            let date = point.quand.format(&self.i18n.t("save.date")).to_string();
-            let fichier = &point.fichier;
             let visible = ui.next_widget_position().y < ui.clip_rect().max.y + 200.
                 && ui.next_widget_position().y > ui.clip_rect().min.y - 200.;
             if (self.espace.images || self.espace.secours || visible)
                 && !self.espace.vues.contains_key(&path)
             {
-                if !ancien_charge || point.precedente.is_some() {
+                if !ancien_charge {
                     self.espace.vues.insert(
                         path.clone(),
-                        Vue::lire(ui.ctx(), &path, point.scene, point.precedente),
+                        Vue::lire(
+                            ui.ctx(),
+                            &path,
+                            pt_scene,
+                            pt_prec,
+                            &self.machine.bus.flash.data,
+                            self.machine.edition,
+                            self.machine.periph.display.my_lab,
+                        ),
                     );
-                    ancien_charge |= point.precedente.is_none();
+                    ancien_charge = true;
                 } else {
                     ui.ctx().request_repaint();
                 }
@@ -287,7 +461,7 @@ impl TamagotchiApp {
                 .vues
                 .get(&path)
                 .and_then(|v| v.scene)
-                .or(point.scene)
+                .or(pt_scene)
                 .and_then(|id| {
                     self.table_scenes.as_ref()?.observation(
                         id,
@@ -295,7 +469,7 @@ impl TamagotchiApp {
                             .vues
                             .get(&path)
                             .and_then(|v| v.precedente)
-                            .or(point.precedente),
+                            .or(pt_prec),
                     )
                 })
                 .and_then(etat);
@@ -311,7 +485,7 @@ impl TamagotchiApp {
             }
             let suggere = self.espace.secours
                 && !candidat
-                && (point.protege
+                && (protege
                     || scene == Some("save.alive")
                     || self
                         .espace
@@ -323,7 +497,8 @@ impl TamagotchiApp {
                 ui.ctx().request_repaint();
             }
             candidat |= suggere;
-            ui.push_id(fichier, |ui| {
+            let resume_point = self.espace.vues.get(&path).and_then(|v| v.resume);
+            ui.push_id(&fichier, |ui| {
                 carte(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         if let Some(v) = self.espace.vues.get(&path) {
@@ -335,7 +510,7 @@ impl TamagotchiApp {
                                 self.espace.confirmation = None;
                                 self.espace.apercu = Some(fichier.clone());
                             }
-                            if self.espace.apercu.as_ref() == Some(fichier) {
+                            if self.espace.apercu.as_ref() == Some(&fichier) {
                                 ui.painter().rect_stroke(
                                     rep.rect.expand(3.),
                                     10,
@@ -352,7 +527,7 @@ impl TamagotchiApp {
                                 if suggere {
                                     badge(ui, self.i18n.t("save.recent"));
                                 }
-                                if point.protege {
+                                if protege {
                                     badge(ui, self.i18n.t("save.protected"));
                                 }
                                 if let Some(k) = scene {
@@ -360,6 +535,9 @@ impl TamagotchiApp {
                                         .on_hover_text(self.i18n.t("save.seen"));
                                 }
                             });
+                            if let Some(r) = resume_point {
+                                self.afficher_fiche_tama(ui, &ctx, r, 40.);
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 if let Some(v) = self
                                     .espace
@@ -368,7 +546,7 @@ impl TamagotchiApp {
                                     .filter(|_| !self.machine.periph.display.my_lab)
                                 {
                                     let old = v.note;
-                                    egui::ComboBox::from_id_salt(fichier)
+                                    egui::ComboBox::from_id_salt(&fichier)
                                         .width(106.)
                                         .selected_text(self.i18n.t(ETATS[old]))
                                         .show_ui(ui, |ui| {
@@ -400,7 +578,7 @@ impl TamagotchiApp {
                                     self.espace.apercu = Some(fichier.clone());
                                     self.espace.confirmation = Some((fichier.clone(), true));
                                 }
-                                if !point.protege && ui.button(self.i18n.t("save.lock")).clicked() {
+                                if !protege && ui.button(self.i18n.t("save.lock")).clicked() {
                                     action = Some((i, 2));
                                 }
                                 ui.menu_button("•••", |ui| {
@@ -408,7 +586,7 @@ impl TamagotchiApp {
                                         action = Some((i, 3));
                                         ui.close();
                                     }
-                                    if !point.protege
+                                    if !protege
                                         && ui.button(self.i18n.t("save.delete")).clicked()
                                     {
                                         self.espace.confirmation = Some((fichier.clone(), false));
@@ -420,7 +598,7 @@ impl TamagotchiApp {
                                 .espace
                                 .confirmation
                                 .clone()
-                                .filter(|(n, _)| n == fichier)
+                                .filter(|(n, _)| n == &fichier)
                             {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(self.i18n.t(if restore {
