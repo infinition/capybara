@@ -40,6 +40,11 @@ jobs:
             echo "Invalid release tag: $RELEASE_TAG"
             exit 1
           fi
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "capybara") | .version')
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "Tag $RELEASE_TAG does not match Cargo version $version"
+            exit 1
+          fi
           existing=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}" 2>/dev/null || true)
           if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
             echo "Tag $RELEASE_TAG already points to another commit"
@@ -98,6 +103,9 @@ jobs:
             libwayland-dev libxcb1-dev libx11-dev libxrandr-dev \
             libxi-dev libxcursor-dev
 
+      - name: Tests natifs
+        run: cargo test --locked --target ${{ matrix.cible }}
+
       - name: Compiler
         run: cargo build --release --locked --target ${{ matrix.cible }}
 
@@ -109,6 +117,8 @@ jobs:
           mkdir -p paquet
           cp "target/${{ matrix.cible }}/release/capybara.exe" paquet/
           cp assets/capybara.ico paquet/
+          cp assets/fonts/OFL.txt paquet/Nunito-OFL.txt
+          cp assets/coques/CREDITS.md paquet/
           cp README.md LICENSE index.html paquet/
           7z a "capybara-${RELEASE_TAG}-${{ matrix.nom }}.zip" ./paquet/*
 
@@ -135,11 +145,18 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications \
                    AppDir/usr/share/icons/hicolor/256x256/apps
           cp "target/${{ matrix.cible }}/release/capybara" AppDir/usr/bin/
+          mkdir -p AppDir/usr/share/doc/capybara
+          cp assets/fonts/OFL.txt AppDir/usr/share/doc/capybara/Nunito-OFL.txt
+          cp LICENSE assets/coques/CREDITS.md AppDir/usr/share/doc/capybara/
           cp assets/capybara.desktop AppDir/usr/share/applications/
           cp assets/icone.png AppDir/usr/share/icons/hicolor/256x256/apps/capybara.png
           cp assets/capybara.desktop AppDir/
           cp assets/icone.png AppDir/capybara.png
-          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/capybara" "$@"\n' > AppDir/AppRun
+          cat > AppDir/AppRun <<'APP_RUN'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/capybara" "$@"
+          APP_RUN
           chmod +x AppDir/AppRun
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage

@@ -259,9 +259,14 @@ impl RecordingTemp {
     fn new() -> Result<Self, String> {
         for _ in 0..10 {
             let path = std::env::temp_dir().join(format!("capybara-recording-{}-{}", std::process::id(), rand::random::<u64>()));
-            let mut builder = std::fs::DirBuilder::new();
+            let builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
-            { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

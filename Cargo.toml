@@ -1,6 +1,6 @@
 [package]
 name = "capybara"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Emulateur bare-metal du Sonix SNC73410, compatible avec le firmware Tamagotchi Paradise"
@@ -85,4 +85,9 @@ assets = [
     ["assets/capybara.desktop", "usr/share/applications/", "644"],
     ["assets/icone.png", "usr/share/icons/hicolor/256x256/apps/capybara.png", "644"],
     ["README.md", "usr/share/doc/capybara/README.md", "644"],
+    ["assets/fonts/OFL.txt", "usr/share/doc/capybara/Nunito-OFL.txt", "644"],
+    ["assets/coques/CREDITS.md", "usr/share/doc/capybara/CREDITS.md", "644"],
 ]
+
+[patch.crates-io]
+block = { path = "vendor/block" }

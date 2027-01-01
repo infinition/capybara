@@ -174,7 +174,7 @@ mod tests {
             0x76543210,
         ];
         for (i, &mot) in mots.iter().enumerate() {
-            c.write_reg(CLE[i], mot);
+            let _ = c.write_reg(CLE[i], mot);
         }
         let op = c
             .write_reg(CTRL, CTRL_DEPART)
@@ -208,17 +208,17 @@ mod tests {
     fn le_statut_signale_l_occupation() {
         let mut c = CryptoController::default();
         assert_eq!(c.read_reg(STATUS), 0);
-        c.write_reg(CTRL, CTRL_DEPART);
+        let _ = c.write_reg(CTRL, CTRL_DEPART);
         assert_eq!(c.read_reg(STATUS), 1);
     }
 
     #[test]
     fn la_longueur_ajoute_le_bloc_initial() {
         let mut c = CryptoController::default();
-        c.write_reg(LONGUEUR, 0);
+        let _ = c.write_reg(LONGUEUR, 0);
         let op = c.write_reg(CTRL, CTRL_DEPART).unwrap();
         assert_eq!(op.taille(), 16);
-        c.write_reg(LONGUEUR, 16);
+        let _ = c.write_reg(LONGUEUR, 16);
         let op = c.write_reg(CTRL, CTRL_DEPART).unwrap();
         assert_eq!(op.taille(), 32);
     }

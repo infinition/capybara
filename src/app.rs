@@ -269,6 +269,7 @@ pub struct TamagotchiApp {
     /// Menus et fenetres surgissantes ouverts, a ajouter a la decoupe.
     menus_ouverts: Vec<egui::Rect>,
     /// Decoupe deja posee sur la fenetre, pour ne pas la reposer a chaque image.
+    #[cfg(target_os = "windows")]
     decoupe_posee: Option<(bool, u64)>,
     /// Le papier doit etre relu a la prochaine image.
     ///
@@ -586,6 +587,7 @@ impl TamagotchiApp {
             couleur_cle: [255, 0, 255],
             silhouette: (Vec::new(), egui::Rect::NOTHING),
             menus_ouverts: Vec::new(),
+            #[cfg(target_os = "windows")]
             decoupe_posee: None,
             partage,
             port_web,
@@ -2222,7 +2224,7 @@ impl TamagotchiApp {
             if let Some(port) = self.uart_bridge.machine_listening_port() {
                 ui.label(format!("{} {port}", self.i18n.choisir("En attente sur le port", "Waiting on port")));
                 if ui.button(self.i18n.choisir("Copier le port", "Copy port")).clicked() {
-                    ui.output_mut(|out| out.copied_text = port.to_string());
+                    ui.ctx().copy_text(port.to_string());
                 }
             } else if self.uart_bridge.machine_connected() {
                 ui.label(self.i18n.choisir("Machine connectee", "Machine connected"));

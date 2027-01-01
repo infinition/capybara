@@ -3,7 +3,6 @@
 use capybara::emulator::etat::Instantane;
 use capybara::emulator::Machine;
 
-const SECONDE: f64 = 96_000_000.0;
 const SCENE: u32 = 0x1800_1BF4;
 
 fn lire16(m: &Machine, adr: u32) -> u16 {
@@ -30,9 +29,6 @@ fn main() {
 
     let cycles_depart = m.cpu.cycles;
     println!("== Cycles au départ : {} ==", cycles_depart);
-
-    let mut etape = 0;
-    let fin = cycles_depart + (8.0 * SECONDE) as u64;
 
     // Boucle de 300 frames (5 secondes)
     let mut nb_4ec0 = 0;

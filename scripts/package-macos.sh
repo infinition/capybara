@@ -9,6 +9,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/aarch64-apple-darwin/release/capybara "$APP/Contents/MacOS/capybara"
 cp assets/fonts/OFL.txt "$APP/Contents/Resources/Nunito-OFL.txt"
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp assets/coques/CREDITS.md "$APP/Contents/Resources/CREDITS.md"
+cp vendor/block/LICENSE "$APP/Contents/Resources/block-LICENSE.txt"
 python3 - "$APP" <<'PY'
 import pathlib, plistlib, re, sys
 version = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path('Cargo.toml').read_text(), re.M)[1]

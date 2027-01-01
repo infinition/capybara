@@ -37,7 +37,7 @@ impl eframe::App for Sonde {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let zone = ui.available_rect_before_wrap();
                 ui.painter().circle_filled(

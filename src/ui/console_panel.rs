@@ -73,7 +73,7 @@ impl ConsolePanel {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&path).monospace());
                     if ui.button(i18n.choisir("Copier le chemin", "Copy path")).clicked() {
-                        ui.output_mut(|output| output.copied_text = path.clone());
+                        ui.ctx().copy_text(path.clone());
                     }
                 });
                 ui.label(RichText::new(i18n.choisir(

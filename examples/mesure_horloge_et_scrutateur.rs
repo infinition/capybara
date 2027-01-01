@@ -1,6 +1,5 @@
 //! Mesure exacte de l'horloge périphérique 0x000047C4 et de l'appelant de 0x00004EC0.
 
-use capybara::emulator::etat::Instantane;
 use capybara::emulator::Machine;
 
 const SECONDE: f64 = 96_000_000.0;

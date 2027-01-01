@@ -97,7 +97,7 @@ impl TamagotchiApp {
                         egui::RichText::new(self.i18n.choisir("Diagnostic", "Diagnostic")).strong(),
                     );
                     if ui.button(self.i18n.choisir("Copier", "Copy")).clicked() {
-                        ui.output_mut(|o| o.copied_text = rapport.clone());
+                        ui.ctx().copy_text(rapport.clone());
                         self.status_msg = Some(
                             self.i18n
                                 .choisir(

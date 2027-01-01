@@ -492,7 +492,7 @@ impl LcdPanel {
         ui.painter().add(Shape::convex_polygon(
             contour.clone(),
             corps_col,
-            Stroke::new(3.0, ombre_col),
+            Stroke::new(3.0_f32, ombre_col),
         ));
 
         // Relief du plastique : un degrade du haut vers le bas et un reflet en
@@ -727,7 +727,7 @@ impl LcdPanel {
         ui.painter().rect_stroke(
             ecran_rect,
             arrondi,
-            Stroke::new(1.5, Color32::from_rgb(60, 60, 66)),
+            Stroke::new(1.5_f32, Color32::from_rgb(60, 60, 66)),
             egui::StrokeKind::Inside,
         );
 
@@ -907,7 +907,7 @@ impl LcdPanel {
             peintre.circle_stroke(
                 pos2(centre.x, centre.y + decalage),
                 rayon,
-                Stroke::new(1.5, ombre_col),
+                Stroke::new(1.5_f32, ombre_col),
             );
             peintre.text(
                 pos2(centre.x, centre.y + decalage),
@@ -1020,7 +1020,7 @@ impl LcdPanel {
         peintre.rect_stroke(
             roue,
             arrondi,
-            Stroke::new(1.5, ombre_col),
+            Stroke::new(1.5_f32, ombre_col),
             egui::StrokeKind::Inside,
         );
 

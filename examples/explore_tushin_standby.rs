@@ -3,7 +3,6 @@
 use capybara::emulator::etat::Instantane;
 use capybara::emulator::Machine;
 
-const SECONDE: f64 = 96_000_000.0;
 const SCENE: u32 = 0x1800_1BF4;
 
 fn lire16(m: &Machine, adr: u32) -> u16 {

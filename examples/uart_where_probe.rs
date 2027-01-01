@@ -53,7 +53,6 @@ fn main() {
     m.relacher(capybara::emulator::Machine::BOUTON_B);
 
     // 5. Mesure pendant 5 secondes
-    let mut lecteurs_ls: BTreeMap<u32, u64> = BTreeMap::new();
     let mut histogramme_pc: BTreeMap<u32, u64> = BTreeMap::new();
     let mut total_cycles = 0u64;
 

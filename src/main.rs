@@ -1,24 +1,6 @@
 #![windows_subsystem = "windows"]
 
-extern crate alloc;
-
-mod app;
-mod audio;
-mod capture;
-mod demarrage;
-mod emulator;
-mod gui;
-mod hw_bridge;
-mod i18n;
-mod maj;
-mod molette;
-mod touches;
-mod tray;
-mod ui;
-mod web;
-mod window_position;
-
-use app::TamagotchiApp;
+use capybara::{app::TamagotchiApp, emulator, window_position};
 use eframe::egui;
 
 /// L'icone de la fenetre et de la barre des taches, cuite dans l'executable.

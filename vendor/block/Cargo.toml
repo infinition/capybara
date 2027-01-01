@@ -1,0 +1,10 @@
+[package]
+name = "block"
+version = "0.1.6"
+edition = "2015"
+license = "MIT"
+authors = ["Steven Sheldon"]
+repository = "https://github.com/SSheldon/rust-block"
+
+[lib]
+path = "lib.rs"
