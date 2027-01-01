@@ -11,6 +11,7 @@ mod gui;
 mod hw_bridge;
 mod i18n;
 mod maj;
+mod molette;
 mod touches;
 mod tray;
 mod ui;
