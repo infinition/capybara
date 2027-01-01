@@ -262,7 +262,15 @@ fn edition(path: &Path) -> (String, ShellColor, bool) {
     } else {
         e.nom().to_string()
     };
-    (etiquette, ShellColor::pour_edition(e), lab)
+    (
+        etiquette,
+        if lab {
+            ShellColor::MyLab
+        } else {
+            ShellColor::pour_edition(e)
+        },
+        lab,
+    )
 }
 pub(super) fn vignette(ui: &Ui, r: Rect, coque: ShellColor, lab: bool) {
     let p = ui.painter();
@@ -270,88 +278,80 @@ pub(super) fn vignette(ui: &Ui, r: Rect, coque: ShellColor, lab: bool) {
     let z = (r.width() / 104.).min(r.height() / 106.);
     let xy = |x, y| r.center() + vec2(x, y) * z;
     let rect = |x, y, w, h| Rect::from_center_size(xy(x, y), vec2(w, h) * z);
-    if lab {
-        p.rect_filled(rect(0., 2., 101., 72.), 12. * z, pal.ombre);
-        p.rect_filled(rect(0., -1., 101., 72.), 12. * z, pal.corps);
-        p.rect_filled(rect(0., -6., 82., 49.), 6. * z, FOND);
-    } else {
-        let forme = |dy: f32| {
-            (0..64)
-                .map(|k| {
-                    let a = k as f32 * std::f32::consts::TAU / 64.;
-                    xy(
-                        -3. + a.cos() * 42. * (1. + 0.13 * a.sin()),
-                        dy + a.sin() * 48.,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+    let ox = if lab { 0. } else { -3. };
+    let forme = |dy: f32| {
+        (0..64)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 64.;
+                xy(
+                    ox + a.cos() * 42. * (1. + 0.13 * a.sin()),
+                    dy + a.sin() * 48.,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    if !lab {
         p.rect_filled(rect(41., -4., 12., 25.), 5. * z, pal.accent);
+    }
+    p.add(egui::Shape::convex_polygon(
+        forme(3.),
+        pal.ombre,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        forme(0.),
+        pal.corps,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        (0..=24)
+            .map(|i| {
+                let a = 3.73 + i as f32 * 1.96 / 24.;
+                xy(ox + 42. * a.cos() * (1. + 0.13 * a.sin()), 48. * a.sin())
+            })
+            .collect(),
+        pal.calotte,
+        Stroke::NONE,
+    ));
+    for i in -2..=2 {
         p.add(egui::Shape::convex_polygon(
-            forme(3.),
-            pal.ombre,
-            Stroke::NONE,
-        ));
-        p.add(egui::Shape::convex_polygon(
-            forme(0.),
-            pal.corps,
-            Stroke::NONE,
-        ));
-        p.add(egui::Shape::convex_polygon(
-            (0..=24)
-                .map(|i| {
-                    let a = 3.73 + i as f32 * 1.96 / 24.;
-                    xy(-3. + 42. * a.cos() * (1. + 0.13 * a.sin()), 48. * a.sin())
-                })
-                .collect(),
+            vec![
+                xy(ox - 6. + i as f32 * 12., -27.),
+                xy(ox + 6. + i as f32 * 12., -27.),
+                xy(ox + i as f32 * 12., -21.),
+            ],
             pal.calotte,
             Stroke::NONE,
         ));
-        for i in -2..=2 {
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    xy(-9. + i as f32 * 12., -27.),
-                    xy(3. + i as f32 * 12., -27.),
-                    xy(-3. + i as f32 * 12., -21.),
-                ],
-                pal.calotte,
-                Stroke::NONE,
-            ));
-        }
-        p.rect_filled(rect(-3., 2., 61., 53.), 10. * z, pal.motif);
-        p.rect_filled(rect(-3., 2., 48., 44.), 6. * z, FOND);
     }
-    let x = if lab { 0. } else { -3. };
-    let y = if lab { -6. } else { 2. };
     p.rect_filled(
-        rect(x, y, if lab { 76. } else { 43. }, 39.),
+        rect(ox, 2., if lab { 64. } else { 61. }, if lab { 50. } else { 53. }),
+        10. * z,
+        pal.motif,
+    );
+    p.rect_filled(
+        rect(ox, 2., if lab { 50. } else { 48. }, if lab { 40. } else { 44. }),
+        6. * z,
+        FOND,
+    );
+    let x = ox;
+    let y = 2.;
+    p.rect_filled(
+        rect(x, y, if lab { 46. } else { 43. }, if lab { 36. } else { 39. }),
         4. * z,
         Color32::from_rgb(202, 239, 237),
     );
     mascotte(p, rect(x, y, 31., 27.));
     for i in -1..=1 {
+        let rayon_b = if lab { 4.2 } else { 5.0 };
         p.circle_filled(
-            xy(
-                x + i as f32 * 17.,
-                if lab {
-                    26.
-                } else {
-                    34. - i32::abs(i) as f32 * 3.
-                },
-            ),
-            5. * z,
+            xy(x + i as f32 * 16., 35. - i32::abs(i) as f32 * 3.),
+            rayon_b * z,
             pal.ombre,
         );
         p.circle_filled(
-            xy(
-                x + i as f32 * 17.,
-                if lab {
-                    25.
-                } else {
-                    33. - i32::abs(i) as f32 * 3.
-                },
-            ),
-            4.4 * z,
+            xy(x + i as f32 * 16., 34. - i32::abs(i) as f32 * 3.),
+            (rayon_b - 0.6) * z,
             pal.bouton,
         );
     }
@@ -1158,7 +1158,11 @@ impl TamagotchiApp {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button(self.i18n.t("look.reset")).clicked() {
-                self.shell_color = ShellColor::pour_edition(self.machine.edition);
+                self.shell_color = if self.machine.periph.display.my_lab {
+                    ShellColor::MyLab
+                } else {
+                    ShellColor::pour_edition(self.machine.edition)
+                };
                 self.art.choix = None;
                 self.fond = Default::default();
                 self.retenir_style();

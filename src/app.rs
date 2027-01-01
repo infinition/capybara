@@ -945,7 +945,11 @@ impl TamagotchiApp {
                 // reel, avec elle non.
                 self.machine.bus.mmio_trace.enabled = false;
                 self.machine.bus.mmio_trace.clear();
-                self.shell_color = ShellColor::pour_edition(self.machine.edition);
+                self.shell_color = if self.machine.periph.display.my_lab {
+                    ShellColor::MyLab
+                } else {
+                    ShellColor::pour_edition(self.machine.edition)
+                };
                 self.status_msg = Some(format!(
                     "{} {}, {} {}",
                     self.machine.edition.nom(),

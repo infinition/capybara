@@ -19,6 +19,7 @@ pub enum ShellColor {
     WhiteGlacier,
     Neon,
     Earth,
+    MyLab,
 }
 
 /// Les couleurs d'une coque.
@@ -108,6 +109,14 @@ impl ShellColor {
                 accent: Color32::from_rgb(138, 198, 236),
                 motif: Color32::from_rgb(168, 200, 228),
             },
+            ShellColor::MyLab => Palette {
+                corps: Color32::from_rgb(240, 244, 249),
+                calotte: Color32::from_rgb(88, 224, 232),
+                ombre: Color32::from_rgb(142, 168, 186),
+                bouton: Color32::from_rgb(82, 220, 230),
+                accent: Color32::from_rgb(42, 178, 194),
+                motif: Color32::from_rgb(130, 220, 242),
+            },
         }
     }
 
@@ -121,10 +130,11 @@ impl ShellColor {
             ShellColor::JadeForest => "Jade Forest",
             ShellColor::OrangeTropics => "Orange Tropics",
             ShellColor::WhiteGlacier => "White Glacier",
+            ShellColor::MyLab => "My Lab",
         }
     }
 
-    pub const TOUTES: [ShellColor; 8] = [
+    pub const TOUTES: [ShellColor; 9] = [
         ShellColor::PinkLand,
         ShellColor::BlueWater,
         ShellColor::PurpleSky,
@@ -133,6 +143,7 @@ impl ShellColor {
         ShellColor::WhiteGlacier,
         ShellColor::Earth,
         ShellColor::Neon,
+        ShellColor::MyLab,
     ];
 
     /// Coque d'origine d'une edition.

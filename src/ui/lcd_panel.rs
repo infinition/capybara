@@ -120,33 +120,6 @@ fn contour_rectangle_arrondi(rect: Rect, rayon: f32, pas: usize) -> Vec<Pos2> {
     contour
 }
 
-/// Contour de la calotte du MyLab : un bandeau haut aux coins superieurs
-/// arrondis, aux bords bas droits pour se poser sur le corps sans le decouvrir.
-fn contour_bandeau(rect: Rect, rayon: f32, pas: usize) -> Vec<Pos2> {
-    let rayon = rayon.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let mut contour = Vec::with_capacity(2 * (pas + 1) + 4);
-    contour.push(pos2(rect.min.x, rect.max.y));
-    contour.push(pos2(rect.min.x, rect.min.y + rayon));
-    let coin_gauche = pos2(rect.min.x + rayon, rect.min.y + rayon);
-    for i in 1..=pas {
-        let angle = (180.0 + 90.0 * i as f32 / pas as f32).to_radians();
-        contour.push(pos2(
-            coin_gauche.x + rayon * angle.cos(),
-            coin_gauche.y + rayon * angle.sin(),
-        ));
-    }
-    let coin_droit = pos2(rect.max.x - rayon, rect.min.y + rayon);
-    for i in 1..=pas {
-        let angle = (270.0 + 90.0 * i as f32 / pas as f32).to_radians();
-        contour.push(pos2(
-            coin_droit.x + rayon * angle.cos(),
-            coin_droit.y + rayon * angle.sin(),
-        ));
-    }
-    contour.push(pos2(rect.max.x, rect.max.y));
-    contour
-}
-
 /// Decoupe de la fenetre transparente qui entoure l'ecran, en morceaux
 /// convexes a superposer.
 ///
@@ -1105,11 +1078,9 @@ impl LcdPanel {
         commandes
     }
 
-    /// Dessine la coque du MyLab et rend l'etat de ses trois boutons.
-    ///
-    /// Le boitier est debout, 9,4 cm sur 11,5 cm, avec un ecran paysage de
-    /// 160 x 128 dans la moitie haute. Il n'a ni antenne ni molette : les
-    /// commandes sont les trois boutons sous l'ecran.
+    /// Dessine la coque du MyLab (oeuf blanc a calotte turquoise dentelée,
+    /// fenetre centrale en etoile brisee autour de l'ecran 160x128 et trois
+    /// boutons en arc, sans molette) et rend l'etat de ses trois boutons.
     fn render_mylab(
         ui: &mut Ui,
         available_rect: Rect,
@@ -1141,6 +1112,10 @@ impl LcdPanel {
             rvb(habillage.chapeau_couleur, couleurs.calotte),
             habillage.chapeau_opacite,
         );
+        let motif_col = opaque(
+            rvb(habillage.motif_couleur, couleurs.motif),
+            habillage.motif_opacite,
+        );
         let bouton_col = opaque(
             rvb(habillage.bouton_couleur, couleurs.bouton),
             habillage.bouton_opacite,
@@ -1148,58 +1123,195 @@ impl LcdPanel {
         let accent_col = couleurs.accent;
         let mut commandes = Commandes::default();
 
-        // Le boitier est moins large que haut. La hauteur commande, la largeur
-        // en decoule pour ne pas deformer la coque.
-        const RAPPORT_CORPS: f32 = 9.4 / 11.5;
+        // Coque en oeuf sans molette : centree dans le cadre disponible.
+        const RAPPORT_MYLAB: f32 = 0.80;
         let hauteur = (available_rect.height() * 0.96)
-            .min(available_rect.width() * 0.96 / RAPPORT_CORPS)
-            .min(720.0);
-        let largeur = hauteur * RAPPORT_CORPS;
+            .min(available_rect.width() * 0.96 / RAPPORT_MYLAB)
+            .min(680.0);
+        let largeur = hauteur * RAPPORT_MYLAB;
         let centre = available_rect.center();
         let coque = Rect::from_center_size(centre, vec2(largeur, hauteur));
-        let rayon_corps = largeur * 0.10;
-        // Repere carre de la coque, celui dans lequel les papiers ont ete
-        // composes.
         let repere = Rect::from_center_size(centre, vec2(hauteur, hauteur));
-        let contour = contour_rectangle_arrondi(coque, rayon_corps, 10);
+        let contour = contour_oeuf(centre, largeur, hauteur, 96);
 
+        let demi_largeur = |y: f32| -> f32 {
+            let t = ((centre.y - y) / (hauteur * 0.5)).clamp(-1.0, 1.0).acos();
+            largeur * 0.5 * t.sin() * (1.0 - 0.16 * t.cos())
+        };
+
+        // Corps en oeuf blanc brillant.
         ui.painter().add(Shape::convex_polygon(
             contour.clone(),
             corps_col,
-            Stroke::new(2.5, ombre_col),
+            Stroke::new(2.5_f32, ombre_col),
         ));
+
+        // Relief du plastique bombe.
+        let relief = habillage.relief_coque.clamp(-1.0, 1.0);
+        if relief != 0.0 {
+            let vigueur = relief.abs();
+            let par_en_bas = relief < 0.0;
+            let mut maillage = egui::Mesh::default();
+            let teinte_de = |y: f32| -> Color32 {
+                let brut = ((y - coque.min.y) / hauteur).clamp(0.0, 1.0);
+                let t = if par_en_bas { 1.0 - brut } else { brut };
+                if t < 0.5 {
+                    let force = (1.0 - t * 2.0).powf(1.6);
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (68.0 * force * vigueur) as u8)
+                } else {
+                    let force = ((t - 0.5) * 2.0).powf(1.4);
+                    Color32::from_rgba_unmultiplied(0, 0, 0, (44.0 * force * vigueur) as u8)
+                }
+            };
+            maillage.colored_vertex(centre, teinte_de(centre.y));
+            for point in &contour {
+                maillage.colored_vertex(*point, teinte_de(point.y));
+            }
+            let n = contour.len() as u32;
+            for i in 0..n {
+                maillage.add_triangle(0, i + 1, if i + 2 > n { 1 } else { i + 2 });
+            }
+            ui.painter().add(Shape::mesh(maillage));
+
+            let cote_reflet = if par_en_bas { 1.0 } else { -1.0 };
+            let foyer = pos2(
+                centre.x + largeur * 0.22 * cote_reflet,
+                centre.y + hauteur * 0.26 * cote_reflet,
+            );
+            for (facteur, alpha) in [(0.28_f32, 22.0_f32), (0.18, 26.0), (0.10, 30.0)] {
+                ui.painter().circle_filled(
+                    foyer,
+                    largeur * facteur,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * vigueur) as u8),
+                );
+            }
+        }
         if let Some(texture) = habits.coque {
             ui.painter()
                 .add(peindre_texture(&contour, repere, texture.id()));
         }
 
-        // Le couvercle, en haut du boitier.
-        let hauteur_couverture = hauteur * 0.16;
-        let couverture = Rect::from_min_max(
-            coque.min,
-            pos2(coque.max.x, coque.min.y + hauteur_couverture),
+        // Fenetre centrale en etoile brisee (16 sommets, forme etoilee convexe
+        // autour de son centre, rendue en eventail sans couture).
+        const ETOILE_MYLAB: [(f32, f32); 16] = [
+            (0.00, -1.00),
+            (0.24, -0.76),
+            (0.56, -0.86),
+            (0.68, -0.46),
+            (0.96, -0.22),
+            (0.78, 0.14),
+            (0.86, 0.54),
+            (0.42, 0.68),
+            (0.00, 0.96),
+            (-0.42, 0.68),
+            (-0.86, 0.54),
+            (-0.78, 0.14),
+            (-0.96, -0.22),
+            (-0.68, -0.46),
+            (-0.56, -0.86),
+            (-0.24, -0.76),
+        ];
+        let centre_face = pos2(
+            centre.x,
+            centre.y + hauteur * (0.03 + habillage.fenetre_dy.clamp(-0.3, 0.3)),
         );
-        let calotte = contour_bandeau(couverture, rayon_corps, 10);
-        ui.painter().add(Shape::convex_polygon(
-            calotte.clone(),
-            calotte_col,
-            Stroke::NONE,
-        ));
-        let texture_calotte = habits.chapeau.or(habits.coque);
-        if let Some(texture) = texture_calotte {
-            ui.painter()
-                .add(peindre_texture(&calotte, repere, texture.id()));
-        }
-        ui.painter().line_segment(
-            [
-                pos2(coque.min.x + rayon_corps * 0.5, couverture.max.y),
-                pos2(coque.max.x - rayon_corps * 0.5, couverture.max.y),
-            ],
-            Stroke::new(1.5, ombre_col),
-        );
+        let echelle_face = habillage.fenetre_taille.clamp(0.4, 1.8);
+        let face_rx = largeur * 0.40 * echelle_face;
+        let face_ry = hauteur * 0.295 * echelle_face;
+        let angle_face = habillage.fenetre_rotation.to_radians();
+        let sommets_face: Vec<Pos2> = ETOILE_MYLAB
+            .iter()
+            .map(|(x, y)| {
+                tourner(
+                    pos2(centre_face.x + x * face_rx, centre_face.y + y * face_ry),
+                    centre_face,
+                    angle_face,
+                )
+            })
+            .collect();
 
-        // Ecran paysage, sous le couvercle.
-        let ecran_largeur = largeur * 0.84;
+        // Fin biseau encastre autour de la fenetre etoilee.
+        let biseau_face: Vec<Pos2> = sommets_face
+            .iter()
+            .map(|p| {
+                pos2(
+                    centre_face.x + (p.x - centre_face.x) * 1.035,
+                    centre_face.y + (p.y - centre_face.y) * 1.035,
+                )
+            })
+            .collect();
+        ui.painter().add(Shape::closed_line(
+            biseau_face,
+            Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(150, 172, 192, 95)),
+        ));
+
+        // Remplissage de l'etoile (papier personnalise ou fond bleu labo).
+        {
+            let mut maillage = egui::Mesh::with_texture(
+                habits.papier.map(|t| t.id()).unwrap_or_default(),
+            );
+            let uv_de = |p: Pos2| {
+                pos2(
+                    (p.x - repere.min.x) / repere.width(),
+                    (p.y - repere.min.y) / repere.height(),
+                )
+            };
+            let teinte_face = |y: f32| -> Color32 {
+                if habits.papier.is_some() {
+                    return Color32::WHITE;
+                }
+                let t = ((y - (centre_face.y - face_ry)) / (face_ry * 2.0)).clamp(0.0, 1.0);
+                let l = 1.06 - 0.12 * t;
+                Color32::from_rgba_unmultiplied(
+                    (motif_col.r() as f32 * l).clamp(0.0, 255.0) as u8,
+                    (motif_col.g() as f32 * l).clamp(0.0, 255.0) as u8,
+                    (motif_col.b() as f32 * l).clamp(0.0, 255.0) as u8,
+                    motif_col.a(),
+                )
+            };
+            maillage.colored_vertex(centre_face, teinte_face(centre_face.y));
+            if habits.papier.is_some() {
+                maillage.vertices[0].uv = uv_de(centre_face);
+            }
+            for &pt in &sommets_face {
+                let idx = maillage.vertices.len();
+                maillage.colored_vertex(pt, teinte_face(pt.y));
+                if habits.papier.is_some() {
+                    maillage.vertices[idx].uv = uv_de(pt);
+                }
+            }
+            let n = sommets_face.len() as u32;
+            for i in 0..n {
+                maillage.add_triangle(0, i + 1, if i + 2 > n { 1 } else { i + 2 });
+            }
+            ui.painter().add(Shape::mesh(maillage));
+        }
+
+        // Petites etoiles discretes dans les coins de la fenetre quand aucun
+        // papier personnalise n'est charge.
+        if habits.papier.is_none() {
+            for &(sx, sy, sr, col) in &[
+                (-0.62_f32, -0.30_f32, 0.022_f32, Color32::from_rgb(255, 232, 130)),
+                (0.64, -0.26, 0.020, Color32::from_rgb(255, 190, 214)),
+                (-0.66, 0.32, 0.018, Color32::from_rgb(255, 255, 255)),
+                (0.62, 0.34, 0.022, Color32::from_rgb(255, 232, 130)),
+                (0.00, 0.72, 0.018, Color32::from_rgb(255, 255, 255)),
+                (-0.34, -0.58, 0.015, Color32::from_rgb(255, 255, 255)),
+                (0.36, -0.58, 0.016, Color32::from_rgb(255, 212, 136)),
+            ] {
+                let p = pos2(centre_face.x + sx * face_rx, centre_face.y + sy * face_ry);
+                let r = (largeur * sr).max(1.5);
+                ui.painter().circle_filled(p, r, col);
+            }
+        }
+        ui.painter().add(Shape::closed_line(
+            sommets_face,
+            Stroke::new(1.4_f32, accent_col.gamma_multiply(0.85)),
+        ));
+
+        // Ecran paysage 160x128 centre dans la fenetre etoilee.
+        let ecran_largeur = (largeur * 0.49 * habillage.ecran_taille.clamp(0.4, 1.7))
+            .min(largeur * 0.86);
         let rapport = if display.width > 0 {
             (display.height as f32 / display.width as f32).clamp(0.5, 1.2)
         } else {
@@ -1209,28 +1321,28 @@ impl LcdPanel {
         let ecran_rect = Rect::from_center_size(
             pos2(
                 centre.x,
-                coque.min.y + hauteur_couverture + hauteur * 0.06 + ecran_hauteur * 0.5,
+                centre_face.y + face_ry * 0.08 + hauteur * habillage.ecran_dy.clamp(-0.3, 0.3),
             ),
             vec2(ecran_largeur, ecran_hauteur),
         );
-        let arrondi = ecran_largeur * 0.045;
-        // Ombre portee de la dalle, en couches concentriques.
+        let arrondi = ecran_largeur * 0.03;
         for i in (1..=4).rev() {
             let t = i as f32 / 4.0;
             ui.painter().rect_filled(
-                ecran_rect.expand(ecran_largeur * 0.035 * t),
-                arrondi + 3.0 * t,
-                Color32::from_rgba_unmultiplied(0, 0, 0, (26.0 * (1.0 - t) + 8.0) as u8),
+                ecran_rect.expand(ecran_largeur * 0.03 * t),
+                arrondi + 2.5 * t,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (24.0 * (1.0 - t) + 6.0) as u8),
             );
         }
-        // La vitre, un liseré clair autour de la dalle.
-        let epaisseur = ecran_largeur * 0.02;
-        let [r, v, b] = habillage.vitre_couleur;
-        ui.painter().rect_filled(
-            ecran_rect.expand(epaisseur),
-            arrondi + epaisseur,
-            Color32::from_rgb(r, v, b),
-        );
+        if habillage.vitre_visible {
+            let epaisseur = ecran_largeur * 0.018;
+            let [r, v, b] = habillage.vitre_couleur;
+            ui.painter().rect_filled(
+                ecran_rect.expand(epaisseur),
+                arrondi + epaisseur,
+                Color32::from_rgb(r, v, b),
+            );
+        }
         match ecran {
             Some(texture) => {
                 ui.painter()
@@ -1243,28 +1355,36 @@ impl LcdPanel {
         ui.painter().rect_stroke(
             ecran_rect,
             arrondi,
-            Stroke::new(1.5, Color32::from_rgb(60, 60, 66)),
+            Stroke::new(1.5_f32, Color32::from_rgb(56, 66, 78)),
             egui::StrokeKind::Inside,
         );
 
-        // Le mot du couvercle suit la personnalisation, comme sur la Paradise.
+        // Titre au dessus de l'ecran dans la fenetre etoilee.
         if habillage.titre_visible && !habillage.titre.trim().is_empty() {
             let couleur = opaque(
                 habillage
                     .titre_couleur
                     .map(|[r, v, b]| Color32::from_rgb(r, v, b))
-                    .unwrap_or(accent_col),
+                    .unwrap_or(Color32::from_rgb(252, 214, 68)),
                 habillage.titre_opacite,
             );
-            let taille = (ecran_largeur * 0.10 * habillage.titre_taille.clamp(0.3, 3.0))
-                .clamp(5.0, 40.0);
+            let taille = (ecran_largeur * 0.145 * habillage.titre_taille.clamp(0.3, 3.0))
+                .clamp(6.0, 36.0);
+            let pos_titre = pos2(
+                centre.x,
+                ecran_rect.min.y
+                    - taille * 0.85
+                    + hauteur * habillage.titre_dy.clamp(-0.2, 0.2),
+            );
             ui.painter().text(
-                pos2(
-                    centre.x,
-                    coque.min.y
-                        + hauteur_couverture * 0.55
-                        + hauteur * habillage.titre_dy.clamp(-0.2, 0.2),
-                ),
+                pos_titre + vec2(0.0, 1.3),
+                egui::Align2::CENTER_CENTER,
+                habillage.titre.trim(),
+                egui::FontId::proportional(taille),
+                Color32::from_rgba_unmultiplied(28, 72, 92, 160),
+            );
+            ui.painter().text(
+                pos_titre,
                 egui::Align2::CENTER_CENTER,
                 habillage.titre.trim(),
                 egui::FontId::proportional(taille),
@@ -1272,15 +1392,88 @@ impl LcdPanel {
             );
         }
 
-        // Trois boutons alignes sous l'ecran, comme sur la console.
-        let rayon = (largeur * 0.075).max(9.0) * habillage.boutons_taille.clamp(0.3, 2.5);
-        let ligne = (ecran_rect.max.y + hauteur * 0.10)
-            .min(coque.max.y - rayon - hauteur * 0.05)
-            + hauteur * habillage.boutons_dy.clamp(-0.2, 0.2);
-        let ecart = largeur * 0.235 * habillage.boutons_ecart.clamp(0.2, 2.5);
-        let teinte_bouton = bouton_col;
-        let bouton = |ui: &mut Ui, centre: Pos2, etiquette: &str, enfonce: bool| -> EtatBouton {
-            let zone = Rect::from_center_size(centre, vec2(rayon * 2.0, rayon * 2.0));
+        // Calotte turquoise dentelée au sommet de l'oeuf (5 grandes dents).
+        const COS_FENTE: f32 = 0.67;
+        let ligne_fente = centre.y - hauteur * 0.5 * COS_FENTE;
+        let angle_fente = COS_FENTE.acos();
+        let creux = hauteur * 0.028;
+        let cos_haut = (COS_FENTE + creux * 0.90 / (hauteur * 0.5)).min(0.999);
+        let angle_haut = cos_haut.acos();
+        let pas_calotte = 48;
+        let mut calotte = Vec::with_capacity(pas_calotte + 1);
+        for i in 0..=pas_calotte {
+            let t = -angle_haut + 2.0 * angle_haut * i as f32 / pas_calotte as f32;
+            let resserrement = 1.0 - 0.16 * t.cos();
+            calotte.push(pos2(
+                centre.x + largeur * 0.5 * t.sin() * resserrement,
+                centre.y - hauteur * 0.5 * t.cos(),
+            ));
+        }
+        ui.painter()
+            .add(Shape::convex_polygon(calotte.clone(), calotte_col, Stroke::NONE));
+        let texture_calotte = if habillage.inclut_le_chapeau {
+            habits.coque.or(habits.chapeau)
+        } else {
+            habits.chapeau
+        };
+        if let Some(texture) = texture_calotte {
+            ui.painter()
+                .add(peindre_texture(&calotte, repere, texture.id()));
+        }
+
+        let etendue = largeur * 0.5 * angle_fente.sin() * (1.0 - 0.16 * COS_FENTE);
+        let dents = 5;
+        let pas = etendue * 2.0 / dents as f32;
+        let mut dentelure = Vec::with_capacity(dents * 2 + 1);
+        for i in 0..dents {
+            let x0 = centre.x - etendue + pas * i as f32;
+            let vers_le_bas = i % 2 == 0;
+            dentelure.push(pos2(x0, ligne_fente));
+            dentelure.push(pos2(
+                x0 + pas * 0.5,
+                if vers_le_bas {
+                    ligne_fente + creux
+                } else {
+                    ligne_fente - creux
+                },
+            ));
+        }
+        dentelure.push(pos2(centre.x + etendue, ligne_fente));
+        let bord_haut = demi_largeur(ligne_fente - creux);
+        let haut: Vec<Pos2> = dentelure
+            .iter()
+            .map(|p| {
+                pos2(
+                    p.x.max(centre.x - bord_haut).min(centre.x + bord_haut),
+                    ligne_fente - creux,
+                )
+            })
+            .collect();
+        ui.painter()
+            .add(ruban(&haut, &dentelure, calotte_col, None));
+        if let Some(texture) = texture_calotte {
+            ui.painter()
+                .add(ruban(&haut, &dentelure, Color32::WHITE, Some((texture.id(), repere))));
+        }
+        ui.painter().add(Shape::line(
+            dentelure,
+            Stroke::new(1.5_f32, accent_col.gamma_multiply(0.8)),
+        ));
+        // Reflet doux sur la calotte turquoise.
+        ui.painter().circle_filled(
+            pos2(centre.x - largeur * 0.10, centre.y - hauteur * 0.41),
+            largeur * 0.14,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+        );
+
+        // Trois petits boutons ronds turquoise en arc sous la fenetre etoilee.
+        let rayon = (largeur * 0.048).max(7.5) * habillage.boutons_taille.clamp(0.3, 2.5);
+        let y_ac = centre.y + hauteur * (0.345 + habillage.boutons_dy.clamp(-0.2, 0.2));
+        let y_b = y_ac + hauteur * 0.036;
+        let ecart = largeur * 0.195 * habillage.boutons_ecart.clamp(0.2, 2.5);
+        let contour_bouton = accent_col.gamma_multiply(0.75);
+        let bouton = |ui: &mut Ui, centre_b: Pos2, etiquette: &str, enfonce: bool| -> EtatBouton {
+            let zone = Rect::from_center_size(centre_b, vec2(rayon * 2.2, rayon * 2.2));
             let reponse = ui.allocate_rect(zone, Sense::click_and_drag());
             let etat = EtatBouton {
                 maintenu: reponse.is_pointer_button_down_on(),
@@ -1288,38 +1481,42 @@ impl LcdPanel {
             };
             let vu_enfonce = etat.maintenu || enfonce;
             let peintre = ui.painter();
-            let decalage = if vu_enfonce { 1.5 } else { 0.0 };
-            peintre.circle_filled(pos2(centre.x, centre.y + 2.0), rayon * 1.12, ombre_col);
+            let decalage = if vu_enfonce { 1.4 } else { 0.0 };
+            peintre.circle_filled(pos2(centre_b.x, centre_b.y + 1.8), rayon * 1.12, contour_bouton);
             peintre.circle_filled(
-                pos2(centre.x, centre.y + decalage),
+                pos2(centre_b.x, centre_b.y + decalage),
                 rayon,
-                if vu_enfonce { teinte_bouton.gamma_multiply(0.75) } else { teinte_bouton },
+                if vu_enfonce {
+                    bouton_col.gamma_multiply(0.78)
+                } else {
+                    bouton_col
+                },
             );
             if !vu_enfonce {
                 peintre.circle_filled(
-                    pos2(centre.x - rayon * 0.28, centre.y - rayon * 0.30),
+                    pos2(centre_b.x - rayon * 0.26, centre_b.y - rayon * 0.28),
                     rayon * 0.30,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 95),
                 );
             }
             peintre.circle_stroke(
-                pos2(centre.x, centre.y + decalage),
+                pos2(centre_b.x, centre_b.y + decalage),
                 rayon,
-                Stroke::new(1.5, ombre_col),
+                Stroke::new(1.3_f32, contour_bouton),
             );
             peintre.text(
-                pos2(centre.x, centre.y + decalage),
+                pos2(centre_b.x, centre_b.y + decalage),
                 egui::Align2::CENTER_CENTER,
                 etiquette,
-                egui::FontId::monospace(12.0),
-                ombre_col.gamma_multiply(0.8),
+                egui::FontId::monospace((rayon * 0.92).clamp(8.0, 14.0)),
+                Color32::from_rgba_unmultiplied(24, 96, 108, 190),
             );
             etat
         };
 
-        commandes.bouton_a = bouton(ui, pos2(centre.x - ecart, ligne), "A", enfonces.a);
-        commandes.bouton_b = bouton(ui, pos2(centre.x, ligne), "B", enfonces.b);
-        commandes.bouton_c = bouton(ui, pos2(centre.x + ecart, ligne), "C", enfonces.c);
+        commandes.bouton_a = bouton(ui, pos2(centre.x - ecart, y_ac), "A", enfonces.a);
+        commandes.bouton_b = bouton(ui, pos2(centre.x, y_b), "B", enfonces.b);
+        commandes.bouton_c = bouton(ui, pos2(centre.x + ecart, y_ac), "C", enfonces.c);
 
         // Clic sur l'ecran : gauche vaut A, droit vaut B, bouton du milieu vaut
         // C. Le MyLab n'a pas de molette, cet appui ne vise donc rien.
