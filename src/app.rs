@@ -181,6 +181,7 @@ enum ButDeLaSaisie {
 
 pub struct TamagotchiApp {
     veille: horloge::Veille,
+    art: illustrations::Collection,
     /// Ce que la fenetre montre.
     pub mode: Mode,
     /// Dernier mode applique a la fenetre, pour ne poser les commandes de
@@ -622,6 +623,7 @@ impl TamagotchiApp {
             notes: Vec::new(),
             vitesse: 1.0,
             veille: Default::default(),
+            art: Default::default(),
             ancre_allure: None,
             cycles_emules: 0,
             tray: None,
@@ -1552,25 +1554,19 @@ impl TamagotchiApp {
             chapeau: self.chapeau_texture.as_ref(),
             masque_impose: !self.fond.masque.is_empty(),
         };
-        let commandes = LcdPanel::render(
-            ui,
-            zone,
-            &self.machine.periph.display,
-            self.machine.periph.display.my_lab,
-            self.ecran.as_ref(),
-            self.shell_color,
-            self.angle_molette,
-            &habits,
-            // L'animation suit la broche, pas le pointeur : un appui au clavier
-            // enfonce le bouton dessine comme un clic dessus.
-            crate::ui::lcd_panel::Enfonces {
+        let boutons = crate::ui::lcd_panel::Enfonces {
                 a: self.machine.broche_basse(Machine::BOUTON_A),
                 b: self.machine.broche_basse(Machine::BOUTON_B),
                 c: self.machine.broche_basse(Machine::BOUTON_C),
                 molette: self.machine.broche_basse(Machine::BOUTON_MOLETTE),
-            },
-            self.souris,
-        );
+            };
+        let illustration = self.art.choix.as_ref().filter(|_|!self.machine.periph.display.my_lab);
+        let commandes = if let Some((_,image))=illustration {
+            crate::ui::lcd_panel::coque_png(ui, zone, image, self.ecran.as_ref(), self.souris, boutons)
+        } else {
+            LcdPanel::render(ui, zone, &self.machine.periph.display, self.machine.periph.display.my_lab,
+                self.ecran.as_ref(),self.shell_color,self.angle_molette,&habits,boutons,self.souris)
+        };
 
         self.silhouette = (commandes.contour.clone(), commandes.antenne);
 
@@ -1630,6 +1626,8 @@ impl TamagotchiApp {
 
     /// Relit le papier de la console courante et en refait la texture.
     fn recharger_le_papier(&mut self, ctx: &Context) {
+        self.art.relire();
+        self.art.choix = None;
         self.fond = crate::gui::fond::Habillage::default();
         self.fond_texture = None;
         self.chapeau_texture = None;
@@ -1638,6 +1636,7 @@ impl TamagotchiApp {
             return;
         };
         self.fond = crate::gui::fond::Habillage::lire(&dossier);
+        self.art.charger(ctx, &self.fond.illustration);
         self.recomposer_les_papiers(ctx);
     }
 
@@ -4754,3 +4753,6 @@ mod tests_vitesse {
 }
 
 mod horloge;
+
+
+mod illustrations;

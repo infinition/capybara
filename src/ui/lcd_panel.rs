@@ -4,6 +4,7 @@ use crate::emulator::DisplayController;
 use crate::gui::ShellColor;
 
 pub struct LcdPanel;
+include!("coque_png.rs");
 
 /// Fit the native pixel grid inside a viewport without stretching either axis.
 pub(crate) fn fit_lcd(bounds: Rect, display: &DisplayController) -> Rect {
@@ -801,34 +802,7 @@ impl LcdPanel {
         // de molette. C'est le geste attendu quand on joue a la souris, sans
         // viser les boutons, et le maintien passe aussi, sans quoi l'appui long
         // qui ouvre le laboratoire serait impossible.
-        let sur_ecran = ui.allocate_rect(ecran_rect, Sense::click_and_drag());
-        let (gauche, droit, milieu) = if sur_ecran.is_pointer_button_down_on() {
-            ui.input(|i| {
-                (
-                    i.pointer.primary_down(),
-                    i.pointer.secondary_down(),
-                    i.pointer.middle_down(),
-                )
-            })
-        } else {
-            (false, false, false)
-        };
-        for (bouton, clique, tenu) in [
-            (souris.primaire, sur_ecran.clicked(), gauche),
-            (souris.secondaire, sur_ecran.secondary_clicked(), droit),
-            (souris.milieu, sur_ecran.middle_clicked(), milieu),
-        ] {
-            let cible = match bouton {
-                crate::touches::Bouton::Aucun => continue,
-                crate::touches::Bouton::A => &mut commandes.bouton_a,
-                crate::touches::Bouton::B => &mut commandes.bouton_b,
-                crate::touches::Bouton::C => &mut commandes.bouton_c,
-                crate::touches::Bouton::Molette => &mut commandes.molette,
-            };
-            cible.clique |= clique;
-            cible.maintenu |= tenu;
-        }
-
+        commandes_ecran(ui, ecran_rect, souris, &mut commandes);
         let _ = display;
         commandes.contour = contour.clone();
 
@@ -1050,40 +1024,7 @@ impl LcdPanel {
             pos2(antenne.center().x + antenne.width() * 0.12, antenne.center().y),
             vec2(antenne.width() * 0.72, antenne.height() * 0.62),
         );
-        let reponse = ui.allocate_rect(molette, Sense::click_and_drag());
-        // La fenetre transparente est aussi un bouton, comme sur la console :
-        // maintenue elle ouvre le laboratoire, breve elle vaut B dans certains
-        // menus. Le geste decide une fois pour toutes s'il s'agit d'un clic,
-        // d'un maintien ou d'une rotation : une rotation n'appuie jamais, et
-        // rien ne part vers la console avant que ce soit decide. Le nombre de
-        // crans suit la course du pointeur, un cran par strie, et non plus le
-        // nombre d'images ou il a bouge.
-        let entree = lire_la_molette(ui, &reponse);
-        let pas = (molette.height() * 0.14).max(6.0);
-        let (geste, tourne) = ui.ctx().data_mut(|d| {
-            let g = d.get_temp_mut_or_default::<crate::molette::Geste>(egui::Id::new(
-                "capybara_geste_molette",
-            ));
-            (g.avancer(entree, pas), g.tourne())
-        });
-        commandes.molette_tournee += geste.crans;
-        commandes.molette_glissement += geste.glissement;
-        commandes.molette_saisie |= tourne;
-        commandes.molette.maintenu |= geste.maintenu;
-        commandes.molette.clique |= geste.clique;
-        // La roue est ce qui deborde a droite de l'oeuf : c'est elle que la
-        // decoupe de fenetre doit inclure, pas le rectangle d'accroche qui la
-        // porte et qui est plus large qu'elle.
-        commandes.antenne = molette;
-
-        let survol = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|p| coque.contains(p) || antenne.contains(p));
-        let crans = crans_defilement(ui.ctx(), survol);
-        if crans != 0 {
-            commandes.molette_tournee += crans;
-        }
-
+        let _ = commandes_roue(ui, coque, antenne, molette, &mut commandes);
         // Une roue vue de cote, dans son logement. Le logement garde la
         // couleur des traits pour que la roue s'en detache ; la roue porte des
         // stries qui defilent, resserrees en haut et en bas comme le sont les
