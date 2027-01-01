@@ -1324,6 +1324,51 @@ pub fn appliquer_editions_paradise(
     Ok(modif)
 }
 
+/// Avance le compteur d'evolution du stade courant jusqu'a son seuil afin que
+/// le firmware declenche l'evolution naturelle du Tama juste apres relance.
+pub fn declencher_evolution_paradise(
+    flash: &[u8],
+    edition: Edition,
+    minutes_evolution: Option<u16>,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let t = lay.tama;
+    let id = lire_u16(&page, t + 4).unwrap_or(0);
+    let stage = (page[t + 0x18] >> 2) & 7;
+    if id == 0 || id == 0xFFFF || !(1..=4).contains(&stage) {
+        return Err("le Tama actif est deja adulte ou inactif".into());
+    }
+    let cible_sec: u32 = match stage {
+        1 => 60,
+        2 => minutes_evolution.unwrap_or(60).max(1) as u32 * 60,
+        3 | 4 => minutes_evolution.unwrap_or(1440).max(1) as u32 * 60,
+        _ => return Err("stade non evolutif".into()),
+    };
+    let cur_evo = lire_u32(&page, t + 0x48).unwrap_or(0);
+    if cur_evo < cible_sec {
+        ecrire_u32(&mut page, t + 0x48, cible_sec);
+    }
+    // Pour le stade bebe (stage 2), s'assure qu'au moins 4 cellules de champ sont presentes
+    // afin que l'evolution vers Enfant puisse se declencher immediatement.
+    if stage == 2 {
+        let cellules: u32 = (0..4).map(|k| page[t + 0x20 + k] as u32).sum();
+        if cellules < 4 {
+            page[t + 0x21] = page[t + 0x21].max(4);
+        }
+    }
+    // Evite qu'une maladie ou faim n'interrompe la sequence d'evolution.
+    appliquer_soins_page(&mut page, lay);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
 fn appliquer_mission_page(page: &mut [u8], lay: &Layout, index: usize, complete: bool) {
     if index >= 22 {
         return;
@@ -2171,11 +2216,15 @@ mod tests {
             appliquer_brut(&mut flash, &p);
             assert_eq!(inspecter(&flash, edition).unwrap().residents.len(), 2);
 
-            // 7. Suppression etoile + resurrection
+            // 7. Suppression etoile + resurrection + evolution naturelle
             let p = ressusciter(&flash, edition, Some(0)).unwrap();
             appliquer_brut(&mut flash, &p);
             assert_eq!(inspecter(&flash, edition).unwrap().id, 3139);
             assert!(echanger_avec_resident(&flash, edition, 1, 0).is_err());
+            let p = declencher_evolution_paradise(&flash, edition, Some(1440)).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let p_evo = lire_page_active(&flash, lay).unwrap().page;
+            assert_eq!(lire_u32(&p_evo, lay.tama + 0x48), Some(1440 * 60));
             let p = supprimer_etoile(&flash, edition, 0).unwrap();
             appliquer_brut(&mut flash, &p);
             assert!(inspecter(&flash, edition).unwrap().etoiles.is_empty());

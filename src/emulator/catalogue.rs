@@ -466,6 +466,7 @@ pub struct EntreePersonnage {
     pub nom: String,
     pub stage: u16,
     pub champ: u16,
+    pub minutes_evolution: u16,
     pub groupe_sprite: Option<usize>,
     pub decalage_yeux: (i32, i32),
     pub decalage_bouche: (i32, i32),
@@ -475,6 +476,9 @@ pub struct EntreePersonnage {
 pub struct EntreeObjet {
     pub id: u16,
     pub nom: String,
+    pub categorie: u8,
+    pub prix: Option<u16>,
+    pub sprite_idx: Option<usize>,
     pub decoration: bool,
 }
 
@@ -483,6 +487,7 @@ pub struct EntreeObjet {
 pub struct CatalogueRom {
     pub personnages: HashMap<u16, EntreePersonnage>,
     pub objets: Vec<EntreeObjet>,
+    pub objets_par_id: HashMap<u16, usize>,
     pub noms_objets: HashMap<u16, String>,
     pub est_mylab: bool,
     pub edition: Edition,
@@ -529,7 +534,7 @@ impl CatalogueRom {
 
         // 1. Repere les groupes de 6 sprites (body/eyes/mouth grand + petit).
         let mut groupes = Vec::new();
-        if let Some(ranges) = pack_ranges(spr_pack) {
+        let nspr = if let Some(ranges) = pack_ranges(spr_pack) {
             let mut i = 0;
             while i + 5 < ranges.len() {
                 let mut ok = true;
@@ -549,7 +554,10 @@ impl CatalogueRom {
                 }
                 i += 1;
             }
-        }
+            ranges.len()
+        } else {
+            0
+        };
 
         let Some(ntab) = u32_le(dp, 0) else {
             return;
@@ -557,7 +565,7 @@ impl CatalogueRom {
         let ntab = (ntab as usize).min(40);
 
         // 2. Table des personnages (lignes de 30 octets : 0xFFFF puis 1000).
-        let mut chars_bruts: Vec<(u16, u16, usize, u16, u16)> = Vec::new();
+        let mut chars_bruts: Vec<(u16, u16, usize, u16, u16, u16)> = Vec::new();
         for t in 0..ntab {
             let (Some(a), Some(b)) = (u32_le(dp, 4 + 4 * t), u32_le(dp, 8 + 4 * t)) else {
                 continue;
@@ -578,8 +586,9 @@ impl CatalogueRom {
                     let name_idx = u16_le(dp, o + 4).unwrap_or(0) as usize + 1;
                     let stage = u16_le(dp, o + 6).unwrap_or(0);
                     let field = u16_le(dp, o + 14).unwrap_or(0);
+                    let evo_min = u16_le(dp, o + 22).unwrap_or(0);
                     if id > 1000 && id < 9000 {
-                        chars_bruts.push((id, anim, name_idx, stage, field));
+                        chars_bruts.push((id, anim, name_idx, stage, field, evo_min));
                     }
                     o += 30;
                 }
@@ -626,7 +635,7 @@ impl CatalogueRom {
         }
 
         let est_neon = edition == Edition::Neon;
-        for (idx, (id, anim, name_idx, stage, field)) in chars_bruts.iter().enumerate() {
+        for (idx, (id, anim, name_idx, stage, field, evo_min)) in chars_bruts.iter().enumerate() {
             let groupe = if est_neon {
                 anim.checked_sub(26).and_then(|g| groupes.get(g as usize).copied())
             } else {
@@ -643,6 +652,7 @@ impl CatalogueRom {
                     nom,
                     stage: *stage,
                     champ: *field,
+                    minutes_evolution: *evo_min,
                     groupe_sprite: groupe,
                     decalage_yeux,
                     decalage_bouche,
@@ -660,6 +670,9 @@ impl CatalogueRom {
                     while o + 46 <= b {
                         let id = u16_le(dp, o).unwrap_or(0);
                         let name_idx = u16_le(dp, o + 2).unwrap_or(0) as usize + 1;
+                        let spr_raw = u16_le(dp, o + 4).unwrap_or(0) as usize;
+                        let categorie = u16_le(dp, o + 22).unwrap_or(0) as u8;
+                        let prix = u16_le(dp, o + 24).filter(|&p| p > 0 && p < 65535);
                         if (5000..=8999).contains(&id) {
                             let nom = lire_nom(name_idx);
                             if !nom.is_empty() && !self.noms_objets.contains_key(&id) {
@@ -667,6 +680,9 @@ impl CatalogueRom {
                                 self.objets.push(EntreeObjet {
                                     id,
                                     nom,
+                                    categorie,
+                                    prix,
+                                    sprite_idx: (spr_raw > 0 && spr_raw < nspr).then_some(spr_raw),
                                     decoration: false,
                                 });
                             }
@@ -674,6 +690,9 @@ impl CatalogueRom {
                         o += 46;
                     }
                     self.objets.sort_by_key(|x| x.id);
+                    for (idx, obj) in self.objets.iter().enumerate() {
+                        self.objets_par_id.insert(obj.id, idx);
+                    }
                 }
             }
         }
@@ -683,11 +702,14 @@ impl CatalogueRom {
         let Some((_, _, root)) = arc_parse(rom, ASSET_BASE_MYLAB) else {
             return;
         };
-        if root.is_empty() {
+        if root.len() < 2 {
             return;
         }
         let cfg = &rom[ASSET_BASE_MYLAB + root[0].offset
             ..ASSET_BASE_MYLAB + root[0].offset + root[0].ulen];
+        let spr_pack = &rom[ASSET_BASE_MYLAB + root[1].offset
+            ..ASSET_BASE_MYLAB + root[1].offset + root[1].ulen];
+        let nspr = pack_ranges(spr_pack).map(|r| r.len()).unwrap_or(0);
         let tab_lang = table_texte_langue(rom, ASSET_BASE_MYLAB, fr);
         let tab_en = table_texte_langue(rom, ASSET_BASE_MYLAB, false);
         let lire_nom = |idx: usize| -> String {
@@ -704,15 +726,23 @@ impl CatalogueRom {
                 while at + 46 <= end {
                     let id = u16_le(cfg, at).unwrap_or(0);
                     let txt = u16_le(cfg, at + 2).unwrap_or(0) as usize;
+                    let spr_raw = u16_le(cfg, at + 4).unwrap_or(0) as usize;
                     let kind = u16_le(cfg, at + 0x16).unwrap_or(0);
-                    let pic = u16_le(cfg, at + 0x18).unwrap_or(0xFFFF);
-                    if id > 0 && (kind == 13 || ([1, 9, 10, 11, 12, 14].contains(&kind) && pic != 0xFFFF)) {
+                    let prix = u16_le(cfg, at + 0x18).filter(|&p| p > 0 && p < 65535);
+                    if id > 0
+                        && (kind == 13
+                            || ([1, 9, 10, 11, 12, 14].contains(&kind)
+                                && u16_le(cfg, at + 0x18).unwrap_or(0xFFFF) != 0xFFFF))
+                    {
                         let nom = lire_nom(txt);
                         if !nom.is_empty() && !self.noms_objets.contains_key(&id) {
                             self.noms_objets.insert(id, nom.clone());
                             self.objets.push(EntreeObjet {
                                 id,
                                 nom,
+                                categorie: kind as u8,
+                                prix,
+                                sprite_idx: (spr_raw > 0 && spr_raw < nspr).then_some(spr_raw),
                                 decoration: kind == 13,
                             });
                         }
@@ -720,6 +750,9 @@ impl CatalogueRom {
                     at += 46;
                 }
                 self.objets.sort_by_key(|x| x.id);
+                for (idx, obj) in self.objets.iter().enumerate() {
+                    self.objets_par_id.insert(obj.id, idx);
+                }
             }
         }
     }
@@ -737,6 +770,33 @@ impl CatalogueRom {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| format!("#{id}"))
+    }
+
+    pub fn minutes_evolution(&self, id: u16) -> Option<u16> {
+        self.personnages
+            .get(&id)
+            .map(|e| e.minutes_evolution)
+            .filter(|&m| m > 0)
+    }
+
+    /// Decode et cadre la miniature pixel-art d'un objet (56x56 RGBA transparent)
+    /// directement depuis le pack de sprites du dump charge.
+    pub fn icone_objet(&self, rom: &[u8], id: u16) -> Option<RgbaImage> {
+        let idx = *self.objets_par_id.get(&id)?;
+        let spr_idx = self.objets.get(idx)?.sprite_idx?;
+        let base = if self.est_mylab {
+            ASSET_BASE_MYLAB
+        } else {
+            ASSET_BASE_PARADISE
+        };
+        let (_, _, root) = arc_parse(rom, base)?;
+        let spr_pack = rom.get(
+            base + root.get(1)?.offset..base + root.get(1)?.offset + root.get(1)?.ulen,
+        )?;
+        let ranges = pack_ranges(spr_pack)?;
+        let (a, b) = *ranges.get(spr_idx)?;
+        let (img, _, _) = decoder_sprite_frame0(&spr_pack[a..b], 0)?;
+        normaliser_miniature(&img, 56)
     }
 
     /// Compose un portrait 64x64 transparent du personnage (corps + yeux + bouche)
@@ -788,6 +848,69 @@ pub struct ObjetArc2 {
     pub prix_achat: u16,
     pub prix_vente: u16,
     pub octets: Vec<u8>,
+}
+
+/// Recadre les marges transparentes d'un sprite et le centre dans un carre `cote x cote`
+/// en preservant son ratio et la nettete pixel-art.
+fn normaliser_miniature(src: &RgbaImage, cote: u32) -> Option<RgbaImage> {
+    let (w, h) = src.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            if src.get_pixel(x, y)[3] > 0 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return None;
+    }
+    let cw = max_x - min_x + 1;
+    let ch = max_y - min_y + 1;
+    let mut crop = RgbaImage::new(cw, ch);
+    for y in 0..ch {
+        for x in 0..cw {
+            crop.put_pixel(x, y, *src.get_pixel(min_x + x, min_y + y));
+        }
+    }
+    let max_dim = cote.saturating_sub(4).max(1);
+    let (nw, nh) = if cw >= ch {
+        let nw = max_dim;
+        let nh = ((ch as f32 * max_dim as f32 / cw as f32).round() as u32).clamp(1, max_dim);
+        (nw, nh)
+    } else {
+        let nh = max_dim;
+        let nw = ((cw as f32 * max_dim as f32 / ch as f32).round() as u32).clamp(1, max_dim);
+        (nw, nh)
+    };
+    let resized = image::imageops::resize(&crop, nw, nh, image::imageops::FilterType::Nearest);
+    let mut out = RgbaImage::new(cote, cote);
+    let ox = ((cote - nw) / 2) as i32;
+    let oy = ((cote - nh) / 2) as i32;
+    blitter(&mut out, &resized, ox, oy);
+    Some(out)
+}
+
+/// Extrait la miniature pixel-art d'un fichier Lab Item autonome (ARC2, 16 Ko).
+pub fn icone_objet_arc2(bytes: &[u8]) -> Option<RgbaImage> {
+    if bytes.len() != 0x4000 {
+        return None;
+    }
+    let (_, _, ents) = arc_parse(bytes, 0)?;
+    let spr_ent = ents.get(1)?;
+    let spr_pack = bytes.get(spr_ent.offset..spr_ent.offset + spr_ent.ulen)?;
+    let ranges = pack_ranges(spr_pack)?;
+    for &(a, b) in &ranges {
+        if let Some((img, _, _)) = decoder_sprite_frame0(&spr_pack[a..b], 0) {
+            if let Some(mini) = normaliser_miniature(&img, 56) {
+                return Some(mini);
+            }
+        }
+    }
+    None
 }
 
 /// Valide et lit un fichier Lab Item autonome (format ARC2 de 16 Ko).
@@ -861,6 +984,23 @@ mod tests {
                 cat.objets.iter().take(4).map(|o| (o.id, &o.nom)).collect::<Vec<_>>()
             );
             assert!(!cat.objets.is_empty(), "{fichier} objets vide");
+            let mut ok_icones = 0usize;
+            for o in &cat.objets {
+                if let Some(ico) = cat.icone_objet(&rom, o.id) {
+                    if ico.pixels().any(|px| px[3] > 0) {
+                        ok_icones += 1;
+                    }
+                    if let Some(ref od) = out_dir {
+                        if (fichier.contains("Neon") && matches!(o.id, 5001 | 6002 | 7002 | 8001))
+                            || (mylab && matches!(o.id, 5006 | 20001))
+                        {
+                            let _ = ico.save(format!("{od}/item_{}_{}.png", if mylab { "ml" } else { "neon" }, o.id));
+                        }
+                    }
+                }
+            }
+            println!("  item_icones_ok={ok_icones}/{}", cat.objets.len());
+            assert!(ok_icones > cat.objets.len() * 8 / 10, "{fichier}: trop peu d'icones objets ({ok_icones}/{})", cat.objets.len());
             if !mylab {
                 assert!(!cat.personnages.is_empty(), "{fichier} persos vide");
                 let mut ids: Vec<u16> = cat.personnages.keys().copied().collect();

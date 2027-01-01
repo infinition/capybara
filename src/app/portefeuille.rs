@@ -76,7 +76,59 @@ impl TamagotchiApp {
             fr,
         );
         self.espace.portraits.clear();
+        self.espace.icones_objets.clear();
+        self.espace.icones_arc2.clear();
+        self.espace.categorie_objets = 0;
+        self.espace.sac_seulement = false;
         self.espace.catalogue_cle = cle;
+    }
+
+    fn icone_objet_texture(&mut self, ctx: &Context, id: u16) -> Option<TextureHandle> {
+        if let Some(cached) = self.espace.icones_objets.get(&id) {
+            return cached.clone();
+        }
+        let tex = self
+            .espace
+            .catalogue
+            .icone_objet(&self.machine.bus.flash.data, id)
+            .map(|img| {
+                let data = ColorImage::from_rgba_unmultiplied(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
+                );
+                ctx.load_texture(format!("item:{id}"), data, TextureOptions::NEAREST)
+            });
+        self.espace.icones_objets.insert(id, tex.clone());
+        tex
+    }
+
+    fn icone_arc2_texture(
+        &mut self,
+        ctx: &Context,
+        slot: usize,
+        id: u16,
+        adresse: usize,
+    ) -> Option<TextureHandle> {
+        let cle = (slot, id);
+        if let Some(cached) = self.espace.icones_arc2.get(&cle) {
+            return cached.clone();
+        }
+        let tex = self
+            .machine
+            .bus
+            .flash
+            .data
+            .get(adresse..adresse + 0x4000)
+            .and_then(catalogue::icone_objet_arc2)
+            .map(|img| {
+                let data = ColorImage::from_rgba_unmultiplied(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
+                );
+                ctx.load_texture(format!("arc2:{slot}:{id}"), data, TextureOptions::NEAREST)
+            });
+        self.espace.icones_arc2.insert(cle, tex.clone());
+        tex
     }
 
     fn portrait_texture(&mut self, ctx: &Context, id: u16, pal_set: usize) -> Option<TextureHandle> {
@@ -265,7 +317,7 @@ impl TamagotchiApp {
         self.assurer_catalogue();
 
         if self.machine.periph.display.my_lab {
-            self.page_bonus_mylab(ui);
+            self.page_bonus_mylab(ui, ctx);
             return;
         }
 
@@ -307,8 +359,8 @@ impl TamagotchiApp {
                 self.carte_revivre(ui, ctx, etat.as_ref());
             }
             2 => {
-                self.carte_sac_paradise(ui, etat.as_ref());
-                self.carte_arc2(ui, etat.as_ref());
+                self.carte_sac_paradise(ui, ctx, etat.as_ref());
+                self.carte_arc2(ui, ctx, etat.as_ref());
             }
             3 => {
                 self.carte_missions_paradise(ui, etat.as_ref());
@@ -320,7 +372,7 @@ impl TamagotchiApp {
         }
     }
 
-    fn page_bonus_mylab(&mut self, ui: &mut egui::Ui) {
+    fn page_bonus_mylab(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         ui.horizontal_wrapped(|ui| {
             for (idx, cle) in [
                 "bonus.tab_general",
@@ -351,7 +403,7 @@ impl TamagotchiApp {
                 self.carte_niveau_mylab(ui, etat.as_ref());
             }
             1 => {
-                self.carte_sac_mylab(ui, etat.as_ref());
+                self.carte_sac_mylab(ui, ctx, etat.as_ref());
             }
             2 => {
                 self.carte_tresors_mylab(ui, etat.as_ref());
@@ -502,16 +554,85 @@ impl TamagotchiApp {
                 });
             });
             ui.add_space(4.);
-            if ui
-                .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.care_btn")))
-                .clicked()
-            {
-                match compagnon::soigner_et_combler(
+            let peut_evoluer = e.vivant && (1..=4).contains(&e.stage);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.care_btn")))
+                    .clicked()
+                {
+                    match compagnon::soigner_et_combler(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                    ) {
+                        Ok(modif) => {
+                            let msg = self.i18n.t("bonus.care_done");
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+                let btn_evo = ui.add_enabled(
+                    peut_evoluer,
+                    egui::Button::new(self.i18n.t("bonus.evolve")),
+                );
+                if btn_evo.clicked() {
+                    let mins = self.espace.catalogue.minutes_evolution(e.id);
+                    match compagnon::declencher_evolution_paradise(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        mins,
+                    ) {
+                        Ok(modif) => {
+                            let msg = self.i18n.t("bonus.evolve_done");
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+                if e.vivant && e.stage >= 5 {
+                    btn_evo.on_disabled_hover_text(self.i18n.t("bonus.evolve_adult"));
+                }
+            });
+
+            // Controle direct du niveau de planete (toujours visible en 1 clic).
+            ui.add_space(4.);
+            let mut nouveau_niveau: Option<u8> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} : {}/10", self.i18n.t("bonus.level"), e.niveau))
+                        .strong(),
+                );
+                if ui
+                    .add_enabled(e.niveau > 0, egui::Button::new("-1").small())
+                    .clicked()
+                {
+                    nouveau_niveau = Some(e.niveau - 1);
+                }
+                if ui
+                    .add_enabled(e.niveau < 10, egui::Button::new("+1").small())
+                    .clicked()
+                {
+                    nouveau_niveau = Some(e.niveau + 1);
+                }
+                if ui
+                    .add_enabled(e.niveau < 10, egui::Button::new(self.i18n.t("bonus.max_btn")).small())
+                    .clicked()
+                {
+                    nouveau_niveau = Some(10);
+                }
+            });
+            if let Some(lvl) = nouveau_niveau {
+                let edits = EditsParadise {
+                    niveau: Some(lvl),
+                    ..Default::default()
+                };
+                match compagnon::appliquer_editions_paradise(
                     &self.machine.bus.flash.data,
                     self.machine.edition,
+                    &edits,
                 ) {
                     Ok(modif) => {
-                        let msg = self.i18n.t("bonus.care_done");
+                        let msg = self.i18n.t("bonus.edited");
                         self.appliquer_modif_compagnon(modif, msg, false);
                     }
                     Err(err) => self.espace.erreur = Some(err),
@@ -913,7 +1034,12 @@ impl TamagotchiApp {
         });
     }
 
-    fn carte_sac_paradise(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_sac_paradise(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        etat: Option<&EtatParadise>,
+    ) {
         carte(ui, |ui| {
             let Some(e) = etat else {
                 titre(ui, self.i18n.t("bonus.items_title"));
@@ -925,94 +1051,216 @@ impl TamagotchiApp {
                 self.i18n
                     .t_args("bonus.bag_title", &[("n", &e.sac.len().to_string())]),
             );
-            if e.sac.is_empty() {
-                info(ui, self.i18n.t("bonus.bag_empty"));
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("sac-paradise")
-                    .max_height(210.)
-                    .show(ui, |ui| {
-                        for item in &e.sac {
-                            let nom = self.espace.catalogue.nom_objet(item.id);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("{nom} (#{}) · ×{}", item.id, item.quantite));
-                                if item.quantite > 0 && ui.small_button("-").clicked() {
-                                    if let Ok(m) = compagnon::modifier_sac_paradise(
-                                        &self.machine.bus.flash.data,
-                                        self.machine.edition,
-                                        item.slot,
-                                        item.quantite - 1,
-                                    ) {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                }
-                                let max_q = 15u8.saturating_sub(item.reserve);
-                                if item.quantite < max_q && ui.small_button("+").clicked() {
-                                    if let Ok(m) = compagnon::modifier_sac_paradise(
-                                        &self.machine.bus.flash.data,
-                                        self.machine.edition,
-                                        item.slot,
-                                        item.quantite + 1,
-                                    ) {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                }
-                            });
-                        }
-                    });
+
+            let mut par_id: std::collections::HashMap<u16, (usize, u8, u8)> =
+                std::collections::HashMap::new();
+            for item in &e.sac {
+                par_id.insert(item.id, (item.slot, item.quantite, item.reserve));
             }
 
-            ui.separator();
-            ui.label(egui::RichText::new(self.i18n.t("bonus.bag_add_title")).strong());
-            ui.add(
-                egui::TextEdit::singleline(&mut self.espace.filtre_objets)
-                    .hint_text(self.i18n.t("bonus.bag_search"))
-                    .desired_width(220.),
-            );
+            // Barre de recherche + filtre "Dans mon sac".
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.espace.filtre_objets)
+                        .hint_text(self.i18n.t("bonus.bag_search"))
+                        .desired_width(210.),
+                );
+                let lbl_sac = self
+                    .i18n
+                    .t_args("bonus.in_bag_only", &[("n", &e.sac.len().to_string())]);
+                if ui
+                    .selectable_label(self.espace.sac_seulement, lbl_sac)
+                    .clicked()
+                {
+                    self.espace.sac_seulement = !self.espace.sac_seulement;
+                }
+            });
+
+            // Filtres par categorie d'objet.
+            ui.horizontal_wrapped(|ui| {
+                for (cat, cle) in [
+                    (0u8, "bonus.cat_all"),
+                    (1, "bonus.cat_food"),
+                    (2, "bonus.cat_snacks"),
+                    (3, "bonus.cat_toys"),
+                    (4, "bonus.cat_outdoor"),
+                    (5, "bonus.cat_acc"),
+                    (7, "bonus.cat_planet"),
+                ] {
+                    if ui
+                        .selectable_label(self.espace.categorie_objets == cat, self.i18n.t(cle))
+                        .clicked()
+                    {
+                        self.espace.categorie_objets = cat;
+                    }
+                }
+            });
+            ui.add_space(4.);
+
             let q = self.espace.filtre_objets.trim().to_lowercase();
-            let correspondances: Vec<(u16, String)> = self
+            let cat = self.espace.categorie_objets;
+            let sac_seul = self.espace.sac_seulement;
+            let elements: Vec<(u16, String, Option<u16>)> = self
                 .espace
                 .catalogue
                 .objets
                 .iter()
                 .filter(|o| {
-                    q.is_empty()
+                    let ok_cat = match cat {
+                        0 => true,
+                        5 => matches!(o.categorie, 5 | 6),
+                        7 => matches!(o.categorie, 7 | 8),
+                        c => o.categorie == c,
+                    };
+                    let ok_sac = !sac_seul || par_id.contains_key(&o.id);
+                    let ok_q = q.is_empty()
                         || o.nom.to_lowercase().contains(&q)
-                        || o.id.to_string().contains(&q)
+                        || o.id.to_string().contains(&q);
+                    ok_cat && ok_sac && ok_q
                 })
-                .take(40)
-                .map(|o| (o.id, o.nom.clone()))
+                .map(|o| (o.id, o.nom.clone(), o.prix))
                 .collect();
-            egui::ScrollArea::vertical()
-                .id_salt("cat-paradise")
-                .max_height(180.)
-                .show(ui, |ui| {
-                    for (id, nom) in correspondances {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("{nom} (#{id})"));
-                            if ui.small_button(format!("+1 {}", self.i18n.t("bonus.bag_add"))).clicked() {
-                                match compagnon::ajouter_objet_sac_paradise(
-                                    &self.machine.bus.flash.data,
-                                    self.machine.edition,
-                                    id,
-                                    1,
-                                ) {
-                                    Ok(m) => {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                    Err(err) => self.espace.erreur = Some(err),
+
+            let mut action_modif: Option<(usize, u8)> = None;
+            let mut action_ajout: Option<u16> = None;
+
+            if elements.is_empty() {
+                info(ui, self.i18n.t("bonus.bag_empty"));
+            } else {
+                let largeur = ui.available_width();
+                let cols = ((largeur + 8.) / 142.).floor().clamp(2., 5.) as usize;
+                let carte_w = ((largeur - 8. * (cols.saturating_sub(1) as f32)) / cols as f32)
+                    .max(118.)
+                    .floor();
+                let lbl_add = self.i18n.t("bonus.add_one");
+
+                egui::ScrollArea::vertical()
+                    .id_salt("galerie-paradise")
+                    .max_height(390.)
+                    .show(ui, |ui| {
+                        for ligne in elements.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.;
+                                for (id, nom, prix) in ligne {
+                                    let possession = par_id.get(id).copied();
+                                    let tex = self.icone_objet_texture(ctx, *id);
+                                    let bord = if possession.is_some() {
+                                        egui::Stroke::new(1.3_f32, egui::Color32::from_rgb(162, 134, 245))
+                                    } else {
+                                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 52, 74))
+                                    };
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgb(30, 27, 43))
+                                        .stroke(bord)
+                                        .corner_radius(10.)
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width((carte_w - 18.).max(96.));
+                                            ui.vertical_centered(|ui| {
+                                                // Socle miniature pixel-art.
+                                                egui::Frame::new()
+                                                    .fill(egui::Color32::from_rgb(19, 17, 29))
+                                                    .corner_radius(8.)
+                                                    .inner_margin(egui::Margin::same(4))
+                                                    .show(ui, |ui| {
+                                                        if let Some(t) = tex {
+                                                            ui.image((t.id(), vec2(48., 48.)));
+                                                        } else {
+                                                            ui.allocate_exact_size(
+                                                                vec2(48., 48.),
+                                                                egui::Sense::hover(),
+                                                            );
+                                                        }
+                                                    });
+                                                ui.add_space(4.);
+                                                let court = if nom.chars().count() > 15 {
+                                                    let t: String = nom.chars().take(14).collect();
+                                                    format!("{t}…")
+                                                } else {
+                                                    nom.clone()
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(court).strong().size(12.5),
+                                                )
+                                                .on_hover_text(format!("{nom} (#{id})"));
+                                                if let Some(p) = prix {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{p} G"))
+                                                            .size(11.)
+                                                            .color(egui::Color32::from_rgb(166, 160, 190)),
+                                                    );
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("#{id}"))
+                                                            .size(11.)
+                                                            .color(egui::Color32::from_rgb(130, 125, 152)),
+                                                    );
+                                                }
+                                                ui.add_space(3.);
+                                                if let Some((slot, qte, res)) = possession {
+                                                    ui.horizontal(|ui| {
+                                                        if ui.small_button("-").clicked() {
+                                                            action_modif = Some((slot, qte - 1));
+                                                        }
+                                                        ui.label(
+                                                            egui::RichText::new(format!("×{qte}"))
+                                                                .strong()
+                                                                .color(egui::Color32::from_rgb(196, 178, 255)),
+                                                        );
+                                                        let max_q = 15u8.saturating_sub(res);
+                                                        if ui
+                                                            .add_enabled(
+                                                                qte < max_q,
+                                                                egui::Button::new("+").small(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            action_modif = Some((slot, qte + 1));
+                                                        }
+                                                    });
+                                                } else if ui.small_button(&lbl_add).clicked() {
+                                                    action_ajout = Some(*id);
+                                                }
+                                            });
+                                        });
                                 }
-                            }
-                        });
+                            });
+                            ui.add_space(8.);
+                        }
+                    });
+            }
+
+            if let Some((slot, qte)) = action_modif {
+                match compagnon::modifier_sac_paradise(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    slot,
+                    qte,
+                ) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.bag_updated");
+                        self.appliquer_modif_compagnon(m, msg, false);
                     }
-                });
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            } else if let Some(id) = action_ajout {
+                match compagnon::ajouter_objet_sac_paradise(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    id,
+                    1,
+                ) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.bag_updated");
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            }
         });
     }
 
-    fn carte_arc2(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_arc2(&mut self, ui: &mut egui::Ui, ctx: &Context, etat: Option<&EtatParadise>) {
         carte(ui, |ui| {
             let n = etat.map(|e| e.arc2_installes.len()).unwrap_or(0);
             titre(
@@ -1039,6 +1287,7 @@ impl TamagotchiApp {
                                     &obj,
                                 ) {
                                     Ok(m) => {
+                                        self.espace.icones_arc2.clear();
                                         let msg = self
                                             .i18n
                                             .t_args("bonus.arc2_installed", &[("name", &nom)]);
@@ -1057,23 +1306,65 @@ impl TamagotchiApp {
             if e.arc2_installes.is_empty() {
                 info(ui, self.i18n.t("bonus.arc2_empty"));
             } else {
-                for slot in &e.arc2_installes {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("#{} · {} (ID {})", slot.slot + 1, slot.nom, slot.id));
-                        if ui.small_button(self.i18n.t("bonus.remove")).clicked() {
-                            match compagnon::retirer_objet_arc2(
-                                &self.machine.bus.flash.data,
-                                self.machine.edition,
-                                slot.slot,
-                            ) {
-                                Ok(m) => {
-                                    let msg = self.i18n.t("bonus.arc2_removed");
-                                    self.appliquer_modif_compagnon(m, msg, false);
-                                }
-                                Err(err) => self.espace.erreur = Some(err),
-                            }
+                ui.add_space(4.);
+                let mut a_retirer: Option<usize> = None;
+                let lbl_retirer = self.i18n.t("bonus.remove");
+                ui.horizontal_wrapped(|ui| {
+                    for slot in &e.arc2_installes {
+                        let tex = self.icone_arc2_texture(ctx, slot.slot, slot.id, slot.adresse);
+                        egui::Frame::new()
+                            .fill(egui::Color32::from_rgb(30, 27, 43))
+                            .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 68, 108)))
+                            .corner_radius(10.)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width(126.);
+                                ui.vertical_centered(|ui| {
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgb(19, 17, 29))
+                                        .corner_radius(8.)
+                                        .inner_margin(egui::Margin::same(4))
+                                        .show(ui, |ui| {
+                                            if let Some(t) = tex {
+                                                ui.image((t.id(), vec2(44., 44.)));
+                                            } else {
+                                                ui.allocate_exact_size(
+                                                    vec2(44., 44.),
+                                                    egui::Sense::hover(),
+                                                );
+                                            }
+                                        });
+                                    ui.add_space(3.);
+                                    ui.label(egui::RichText::new(&slot.nom).strong().size(12.));
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Slot #{} · ID {}",
+                                            slot.slot + 1,
+                                            slot.id
+                                        ))
+                                        .size(10.5)
+                                        .color(egui::Color32::from_rgb(150, 145, 176)),
+                                    );
+                                    if ui.small_button(&lbl_retirer).clicked() {
+                                        a_retirer = Some(slot.slot);
+                                    }
+                                });
+                            });
+                    }
+                });
+                if let Some(s) = a_retirer {
+                    match compagnon::retirer_objet_arc2(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        s,
+                    ) {
+                        Ok(m) => {
+                            self.espace.icones_arc2.clear();
+                            let msg = self.i18n.t("bonus.arc2_removed");
+                            self.appliquer_modif_compagnon(m, msg, false);
                         }
-                    });
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
                 }
             }
         });
@@ -1303,7 +1594,7 @@ impl TamagotchiApp {
         });
     }
 
-    fn carte_sac_mylab(&mut self, ui: &mut egui::Ui, etat: Option<&EtatMyLab>) {
+    fn carte_sac_mylab(&mut self, ui: &mut egui::Ui, ctx: &Context, etat: Option<&EtatMyLab>) {
         carte(ui, |ui| {
             let Some(e) = etat else {
                 titre(ui, self.i18n.t("bonus.items_title"));
@@ -1315,86 +1606,200 @@ impl TamagotchiApp {
                 self.i18n
                     .t_args("bonus.bag_title", &[("n", &e.sac.len().to_string())]),
             );
-            if e.sac.is_empty() {
-                info(ui, self.i18n.t("bonus.bag_empty"));
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("sac-mylab")
-                    .max_height(200.)
-                    .show(ui, |ui| {
-                        for item in &e.sac {
-                            let nom = self.espace.catalogue.nom_objet(item.id);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!("{nom} (#{}) · ×{}", item.id, item.quantite));
-                                if item.quantite > 0 && ui.small_button("-").clicked() {
-                                    if let Ok(m) = compagnon::modifier_sac_mylab(
-                                        &self.machine.bus.flash.data,
-                                        item.slot,
-                                        item.quantite - 1,
-                                    ) {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                }
-                                if item.quantite < 10 && ui.small_button("+").clicked() {
-                                    if let Ok(m) = compagnon::modifier_sac_mylab(
-                                        &self.machine.bus.flash.data,
-                                        item.slot,
-                                        item.quantite + 1,
-                                    ) {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                }
-                            });
-                        }
-                    });
+            let mut par_id: std::collections::HashMap<u16, (usize, u8)> =
+                std::collections::HashMap::new();
+            for item in &e.sac {
+                par_id.insert(item.id, (item.slot, item.quantite));
             }
-            ui.separator();
-            ui.label(egui::RichText::new(self.i18n.t("bonus.bag_add_title")).strong());
-            ui.add(
-                egui::TextEdit::singleline(&mut self.espace.filtre_objets)
-                    .hint_text(self.i18n.t("bonus.bag_search"))
-                    .desired_width(220.),
-            );
+
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.espace.filtre_objets)
+                        .hint_text(self.i18n.t("bonus.bag_search"))
+                        .desired_width(210.),
+                );
+                let lbl_sac = self
+                    .i18n
+                    .t_args("bonus.in_bag_only", &[("n", &e.sac.len().to_string())]);
+                if ui
+                    .selectable_label(self.espace.sac_seulement, lbl_sac)
+                    .clicked()
+                {
+                    self.espace.sac_seulement = !self.espace.sac_seulement;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (cat, cle) in [
+                    (0u8, "bonus.cat_all"),
+                    (1, "bonus.cat_food"),
+                    (9, "bonus.cat_items"),
+                    (13, "bonus.cat_decor"),
+                ] {
+                    if ui
+                        .selectable_label(self.espace.categorie_objets == cat, self.i18n.t(cle))
+                        .clicked()
+                    {
+                        self.espace.categorie_objets = cat;
+                    }
+                }
+            });
+            ui.add_space(4.);
+
             let q = self.espace.filtre_objets.trim().to_lowercase();
-            let correspondances: Vec<(u16, String)> = self
+            let cat = self.espace.categorie_objets;
+            let sac_seul = self.espace.sac_seulement;
+            let elements: Vec<(u16, String, Option<u16>, bool)> = self
                 .espace
                 .catalogue
                 .objets
                 .iter()
                 .filter(|o| {
-                    !o.decoration
-                        && (q.is_empty()
-                            || o.nom.to_lowercase().contains(&q)
-                            || o.id.to_string().contains(&q))
+                    let ok_cat = match cat {
+                        0 => true,
+                        9 => matches!(o.categorie, 9 | 10 | 11 | 12 | 14),
+                        c => o.categorie == c,
+                    };
+                    let ok_sac = !sac_seul || par_id.contains_key(&o.id);
+                    let ok_q = q.is_empty()
+                        || o.nom.to_lowercase().contains(&q)
+                        || o.id.to_string().contains(&q);
+                    ok_cat && ok_sac && ok_q
                 })
-                .take(40)
-                .map(|o| (o.id, o.nom.clone()))
+                .map(|o| (o.id, o.nom.clone(), o.prix, o.decoration))
                 .collect();
-            egui::ScrollArea::vertical()
-                .id_salt("cat-mylab")
-                .max_height(180.)
-                .show(ui, |ui| {
-                    for (id, nom) in correspondances {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("{nom} (#{id})"));
-                            if ui.small_button(format!("+1 {}", self.i18n.t("bonus.bag_add"))).clicked() {
-                                match compagnon::ajouter_objet_mylab(
-                                    &self.machine.bus.flash.data,
-                                    id,
-                                    1,
-                                ) {
-                                    Ok(m) => {
-                                        let msg = self.i18n.t("bonus.bag_updated");
-                                        self.appliquer_modif_compagnon(m, msg, false);
-                                    }
-                                    Err(err) => self.espace.erreur = Some(err),
+
+            let mut action_modif: Option<(usize, u8)> = None;
+            let mut action_ajout: Option<u16> = None;
+
+            if elements.is_empty() {
+                info(ui, self.i18n.t("bonus.bag_empty"));
+            } else {
+                let largeur = ui.available_width();
+                let cols = ((largeur + 8.) / 142.).floor().clamp(2., 5.) as usize;
+                let carte_w = ((largeur - 8. * (cols.saturating_sub(1) as f32)) / cols as f32)
+                    .max(118.)
+                    .floor();
+                let lbl_add = self.i18n.t("bonus.add_one");
+
+                egui::ScrollArea::vertical()
+                    .id_salt("galerie-mylab")
+                    .max_height(400.)
+                    .show(ui, |ui| {
+                        for ligne in elements.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.;
+                                for (id, nom, prix, deco) in ligne {
+                                    let possession = par_id.get(id).copied();
+                                    let tex = self.icone_objet_texture(ctx, *id);
+                                    let bord = if possession.is_some() {
+                                        egui::Stroke::new(1.3_f32, egui::Color32::from_rgb(162, 134, 245))
+                                    } else {
+                                        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 52, 74))
+                                    };
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgb(30, 27, 43))
+                                        .stroke(bord)
+                                        .corner_radius(10.)
+                                        .inner_margin(egui::Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width((carte_w - 18.).max(96.));
+                                            ui.vertical_centered(|ui| {
+                                                egui::Frame::new()
+                                                    .fill(egui::Color32::from_rgb(19, 17, 29))
+                                                    .corner_radius(8.)
+                                                    .inner_margin(egui::Margin::same(4))
+                                                    .show(ui, |ui| {
+                                                        if let Some(t) = tex {
+                                                            ui.image((t.id(), vec2(48., 48.)));
+                                                        } else {
+                                                            ui.allocate_exact_size(
+                                                                vec2(48., 48.),
+                                                                egui::Sense::hover(),
+                                                            );
+                                                        }
+                                                    });
+                                                ui.add_space(4.);
+                                                let court = if nom.chars().count() > 15 {
+                                                    let t: String = nom.chars().take(14).collect();
+                                                    format!("{t}…")
+                                                } else {
+                                                    nom.clone()
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(court).strong().size(12.5),
+                                                )
+                                                .on_hover_text(format!("{nom} (#{id})"));
+                                                if let Some(p) = prix {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{p} G"))
+                                                            .size(11.)
+                                                            .color(egui::Color32::from_rgb(166, 160, 190)),
+                                                    );
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(format!("#{id}"))
+                                                            .size(11.)
+                                                            .color(egui::Color32::from_rgb(130, 125, 152)),
+                                                    );
+                                                }
+                                                ui.add_space(3.);
+                                                if let Some((slot, qte)) = possession {
+                                                    ui.horizontal(|ui| {
+                                                        if ui.small_button("-").clicked() {
+                                                            action_modif = Some((slot, qte - 1));
+                                                        }
+                                                        ui.label(
+                                                            egui::RichText::new(format!("×{qte}"))
+                                                                .strong()
+                                                                .color(egui::Color32::from_rgb(196, 178, 255)),
+                                                        );
+                                                        if ui
+                                                            .add_enabled(
+                                                                qte < 10,
+                                                                egui::Button::new("+").small(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            action_modif = Some((slot, qte + 1));
+                                                        }
+                                                    });
+                                                } else if !deco {
+                                                    if ui.small_button(&lbl_add).clicked() {
+                                                        action_ajout = Some(*id);
+                                                    }
+                                                } else {
+                                                    ui.label(
+                                                        egui::RichText::new(self.i18n.t("bonus.cat_decor"))
+                                                            .size(10.5)
+                                                            .color(egui::Color32::from_rgb(130, 125, 152)),
+                                                    );
+                                                }
+                                            });
+                                        });
                                 }
-                            }
-                        });
+                            });
+                            ui.add_space(8.);
+                        }
+                    });
+            }
+
+            if let Some((slot, qte)) = action_modif {
+                match compagnon::modifier_sac_mylab(&self.machine.bus.flash.data, slot, qte) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.bag_updated");
+                        self.appliquer_modif_compagnon(m, msg, false);
                     }
-                });
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            } else if let Some(id) = action_ajout {
+                match compagnon::ajouter_objet_mylab(&self.machine.bus.flash.data, id, 1) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.bag_updated");
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            }
         });
     }
 
