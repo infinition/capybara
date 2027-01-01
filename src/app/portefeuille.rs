@@ -15,6 +15,17 @@ fn total(n: u32, ajout: u32) -> Option<u32> {
     n.checked_add(ajout)
         .filter(|s| *s <= PLAFOND && AJOUTS.contains(&ajout))
 }
+fn cible_manuelle(saisie: &str, avant: u32) -> Option<u32> {
+    let nettoye: String = saisie
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_' && *c != ',')
+        .collect();
+    if nettoye.is_empty() {
+        return None;
+    }
+    let valeur = nettoye.parse::<u32>().ok()?;
+    (valeur <= PLAFOND && valeur != avant).then_some(valeur)
+}
 impl TamagotchiApp {
     fn version_verifiee(&self) -> bool {
         self.machine.edition == Edition::Neon
@@ -49,11 +60,11 @@ impl TamagotchiApp {
         lire(&self.machine.bus.sram.data)
     }
 
-    fn crediter(&mut self, avant: u32, ajout: u32) {
+    fn appliquer_solde(&mut self, avant: u32, apres: u32) {
         self.espace.credit = None;
-        let Some(apres) = total(avant, ajout) else {
+        if apres > PLAFOND || apres == avant {
             return;
-        };
+        }
         if self.solde() != Some(avant) {
             return;
         }
@@ -63,6 +74,7 @@ impl TamagotchiApp {
         }
         self.reprises.proteger(self.reprises.points().len() - 1);
         self.machine.bus.sram.data[SOLDE].copy_from_slice(&apres.to_le_bytes());
+        self.espace.saisie_gp.clear();
         self.espace.information = Some(self.i18n.t_args("gp.done", &[("n", &apres.to_string())]));
     }
 
@@ -90,30 +102,48 @@ impl TamagotchiApp {
             ui.horizontal_wrapped(|ui| {
                 badge(ui, self.i18n.t_args("gp.balance", &[("n", &n.to_string())]));
                 for ajout in AJOUTS {
-                    if ui
-                        .add_enabled(
-                            total(n, ajout).is_some(),
-                            egui::Button::new(format!("+{ajout} G")),
-                        )
-                        .clicked()
-                    {
-                        self.espace.credit = Some((n, ajout));
-                        self.espace.information = None;
+                    if let Some(cible) = total(n, ajout) {
+                        if ui.button(format!("+{ajout} G")).clicked() {
+                            self.espace.credit = Some((n, cible));
+                            self.espace.information = None;
+                        }
+                    } else {
+                        ui.add_enabled(false, egui::Button::new(format!("+{ajout} G")));
                     }
                 }
             });
-            if let Some((avant, ajout)) = self.espace.credit {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.i18n.t("gp.manual"));
+                let champ = ui.add(
+                    egui::TextEdit::singleline(&mut self.espace.saisie_gp)
+                        .desired_width(104.)
+                        .hint_text("0 - 99999"),
+                );
+                let cible = cible_manuelle(&self.espace.saisie_gp, n);
+                let entree = champ.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui
+                    .add_enabled(cible.is_some(), egui::Button::new(self.i18n.t("gp.set")))
+                    .clicked()
+                    || entree
+                {
+                    if let Some(m) = cible {
+                        self.espace.credit = Some((n, m));
+                        self.espace.information = None;
+                    }
+                }
+                if !self.espace.saisie_gp.trim().is_empty() && cible.is_none() {
+                    info(ui, self.i18n.t("gp.range"));
+                }
+            });
+            if let Some((avant, apres)) = self.espace.credit {
                 ui.strong(self.i18n.t_args(
                     "gp.confirm",
-                    &[
-                        ("n", &avant.to_string()),
-                        ("m", &(avant + ajout).to_string()),
-                    ],
+                    &[("n", &avant.to_string()), ("m", &apres.to_string())],
                 ));
                 info(ui, self.i18n.t("gp.safe"));
                 ui.horizontal_wrapped(|ui| {
-                    if bouton(ui, self.i18n.t("gp.action")) {
-                        self.crediter(avant, ajout);
+                    if bouton(ui, self.i18n.t("gp.apply")) {
+                        self.appliquer_solde(avant, apres);
                     }
                     if ui.button(self.i18n.t("save.cancel")).clicked() {
                         self.espace.credit = None;
@@ -134,4 +164,12 @@ fn limites_du_solde() {
     assert_eq!(total(99950, 100), None);
     assert_eq!(total(u32::MAX, 500), None);
     assert_eq!(total(800, 17), None);
+    assert_eq!(cible_manuelle("12500", 800), Some(12_500));
+    assert_eq!(cible_manuelle("12 500", 800), Some(12_500));
+    assert_eq!(cible_manuelle("0", 800), Some(0));
+    assert_eq!(cible_manuelle("99999", 800), Some(99_999));
+    assert_eq!(cible_manuelle("100000", 800), None);
+    assert_eq!(cible_manuelle("800", 800), None);
+    assert_eq!(cible_manuelle("-5", 800), None);
+    assert_eq!(cible_manuelle("", 800), None);
 }

@@ -551,6 +551,15 @@ pub struct DernierePartie {
     /// Taille de la fenetre du mode jeu, en fraction de sa taille de base.
     #[serde(default = "un")]
     pub zoom_jeu: f32,
+    /// Taille de la console dans la fenetre d'atelier, en fraction de base.
+    #[serde(default = "un")]
+    pub zoom_bureau: f32,
+    /// Afficher uniquement l'ecran dans la carte console de la fenetre d'atelier.
+    #[serde(default)]
+    pub ecran_bureau: bool,
+    /// Mettre en pause apres une restauration de sauvegarde ou de point de reprise.
+    #[serde(default)]
+    pub pause_apres_reprise: bool,
     #[serde(default)]
     pub screen_only: bool,
     #[serde(default = "screen_scale_default")]
@@ -619,6 +628,9 @@ impl Default for DernierePartie {
             hauteur: 1.0,
             coque: String::new(),
             zoom_jeu: 1.0,
+            zoom_bureau: 1.0,
+            ecran_bureau: false,
+            pause_apres_reprise: false,
             screen_only: false,
             screen_scale: screen_scale_default(),
             toujours_devant: false,

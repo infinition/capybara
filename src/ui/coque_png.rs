@@ -66,9 +66,11 @@ fn commandes_roue(
     // porte et qui est plus large qu'elle.
     commandes.antenne = molette;
 
-    let survol = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| coque.contains(p) || antenne.contains(p));
+    let survol = !egui::Popup::is_any_open(ui.ctx())
+        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+            (coque.contains(p) || antenne.contains(p))
+                && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+        });
     let crans = crans_defilement(ui.ctx(), survol);
     if crans != 0 {
         commandes.molette_tournee += crans;

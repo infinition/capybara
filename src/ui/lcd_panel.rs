@@ -1364,7 +1364,7 @@ impl LcdPanel {
 /// seuil en points avec un court delai anti-inertie dans le meme sens, afin
 /// de pouvoir s'arreter nettement a chaque niveau de zoom.
 pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
-    if !survol {
+    if !survol || egui::Popup::is_any_open(ctx) {
         return 0;
     }
     let (lignes, points, maintenant) = ctx.input(|i| {

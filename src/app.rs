@@ -280,6 +280,12 @@ pub struct TamagotchiApp {
     serveur_actif: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Taille de la fenetre du mode jeu, en fraction de sa taille de base.
     pub zoom_jeu: f32,
+    /// Taille de la console dans la fenetre d'atelier, en fraction de base.
+    pub zoom_bureau: f32,
+    /// Afficher uniquement l'ecran dans la carte console de la fenetre d'atelier.
+    pub ecran_bureau: bool,
+    /// Mettre en pause apres une restauration de sauvegarde ou de point de reprise.
+    pub pause_apres_reprise: bool,
     /// Fenetre du mode jeu maintenue au dessus des autres.
     pub toujours_devant: bool,
     /// Debit atteint, en pas par seconde. C'est le seul chiffre qui dit si
@@ -576,6 +582,9 @@ impl TamagotchiApp {
             port_web,
             serveur_actif: None,
             zoom_jeu: 1.0,
+            zoom_bureau: 1.0,
+            ecran_bureau: false,
+            pause_apres_reprise: false,
             toujours_devant: false,
             debit: 0.0,
             debit_depart: (0, std::time::Instant::now()),
@@ -698,6 +707,13 @@ impl TamagotchiApp {
                 return;
             }
         }
+        if self.restoring_mode.is_none() {
+            if self.pause_apres_reprise {
+                self.vitesse = 0.0;
+            } else if self.vitesse == 0.0 {
+                self.vitesse = 1.0;
+            }
+        }
         self.espace.apercu=None;
         self.espace.survol=None;
         self.espace.credit=None;
@@ -786,6 +802,9 @@ impl TamagotchiApp {
                 hauteur: self.audio.hauteur,
                 coque: self.shell_color.nom().to_string(),
                 zoom_jeu: self.zoom_jeu,
+                zoom_bureau: self.zoom_bureau,
+                ecran_bureau: self.ecran_bureau,
+                pause_apres_reprise: self.pause_apres_reprise,
                 screen_only: self.screen_only,
                 screen_scale: self.screen_scale,
                 toujours_devant: self.toujours_devant,
@@ -813,6 +832,13 @@ impl TamagotchiApp {
         self.audio.volume = partie.volume.clamp(0.0, 1.0);
         self.audio.hauteur = if partie.hauteur > 0.0 { partie.hauteur } else { 1.0 };
         self.zoom_jeu = if partie.zoom_jeu > 0.0 { partie.zoom_jeu.clamp(0.5, 3.0) } else { 1.0 };
+        self.zoom_bureau = if partie.zoom_bureau > 0.0 {
+            partie.zoom_bureau.clamp(0.7, 1.6)
+        } else {
+            1.0
+        };
+        self.ecran_bureau = partie.ecran_bureau;
+        self.pause_apres_reprise = partie.pause_apres_reprise;
         self.screen_only = partie.screen_only;
         self.screen_scale = partie.screen_scale.clamp(1, 4);
         self.toujours_devant = partie.toujours_devant;
@@ -1976,7 +2002,11 @@ impl TamagotchiApp {
             return;
         }
         self.reprises.reprendre();
-        self.vitesse=0.0;
+        if self.pause_apres_reprise {
+            self.vitesse = 0.0;
+        } else if self.vitesse == 0.0 {
+            self.vitesse = 1.0;
+        }
         self.espace.apercu=None;
         self.espace.survol=None;
         self.espace.credit=None;

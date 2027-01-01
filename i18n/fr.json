@@ -280,5 +280,15 @@
   "gp.safe": "Un point de retour sera protégé avant l’ajout. Laissez le jeu sauvegarder avant de fermer.",
   "gp.done": "Solde modifié · {n} G. Rouvrez l’écran du solde dans le jeu pour l’actualiser.",
   "gp.wait": "Revenez à la vue de votre Tama ou ouvrez ses informations pour ajouter des points.",
-  "gp.unavailable": "Ajout disponible uniquement sur la version vérifiée de Neon Planets."
+  "gp.unavailable": "Ajout disponible uniquement sur la version vérifiée de Neon Planets.",
+  "gp.manual": "Montant exact",
+  "gp.set": "Définir",
+  "gp.apply": "Appliquer",
+  "gp.range": "Entre 0 et 99 999 G.",
+  "prefs.pause_restore": "Mettre en pause après une restauration",
+  "moniteur.zoom_in": "Agrandir la console",
+  "moniteur.zoom_out": "Réduire la console",
+  "moniteur.screen_only": "Afficher uniquement l'écran",
+  "moniteur.show_shell": "Afficher la coque complète",
+  "moniteur.lcd": "Écran"
 }

@@ -76,4 +76,25 @@ fn test_i18n_multilingual() {
         assert_ne!(zh, en, "traduction chinoise manquante pour '{en}'");
         assert!(!zh.is_empty());
     }
+
+    // Verification de la parite FR / EN / ZH pour les cles JSON ajoutees.
+    for cle in [
+        "gp.manual",
+        "gp.set",
+        "gp.apply",
+        "gp.range",
+        "prefs.pause_restore",
+        "moniteur.zoom_in",
+        "moniteur.zoom_out",
+        "moniteur.screen_only",
+        "moniteur.show_shell",
+        "moniteur.lcd",
+    ] {
+        for lang in [Language::Fr, Language::En, Language::Zh] {
+            i18n.set_language(lang);
+            let val = i18n.t(cle);
+            assert_ne!(val, cle, "cle '{cle}' manquante pour {lang:?}");
+            assert!(!val.is_empty());
+        }
+    }
 }

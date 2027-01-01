@@ -19,6 +19,8 @@ pub(super) struct Espace {
     pub apercu: Option<String>,
     pub survol: Option<String>,
     pub credit: Option<(u32, u32)>,
+    pub saisie_gp: String,
+    pub survol_moniteur_depuis: Option<f64>,
     pub information: Option<String>,
     pub taille: Option<egui::Vec2>,
     pub avant: Option<(ShellColor, crate::gui::fond::Habillage)>,
@@ -625,7 +627,8 @@ impl TamagotchiApp {
                 if avec_console {
                     let zone = ui.available_rect_before_wrap();
                     if zone.width() >= 720. && zone.height() >= 346. {
-                        let largeur = (zone.width() * 0.31).clamp(224., 342.);
+                        let max_largeur = (zone.width() * 0.56).max(240.).min(540.);
+                        let largeur = (zone.width() * 0.31 * self.zoom_bureau).clamp(184., max_largeur);
                         let droite =
                             Rect::from_min_max(pos2(zone.right() - largeur, zone.top()), zone.max);
                         let mut panneau = ui.new_child(
@@ -1193,6 +1196,12 @@ impl TamagotchiApp {
                     }
                 }
             });
+            modif |= ui
+                .checkbox(
+                    &mut self.pause_apres_reprise,
+                    self.i18n.t("prefs.pause_restore"),
+                )
+                .changed();
             info(ui, self.i18n.t("prefs.time"));
         });
         let son = |app: &mut Self, ui: &mut Ui, m: &mut bool| {
@@ -1407,27 +1416,182 @@ impl TamagotchiApp {
         };
         let w = ui.available_width();
         let h = if compact {
-            if ui.available_height() < 400. {
+            let base = if ui.available_height() < 400. {
                 86.
             } else {
                 125.
-            }
+            };
+            (base * self.zoom_bureau).clamp(78., 200.)
         } else {
-            (w * 1.1).min(ui.available_height() - 132.)
+            (w * 1.1).min(ui.available_height() - 132.).max(160.)
         };
         let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         ciel(ui, r);
+
+        let maintenant = ui.input(|i| i.time);
+        let pos_pointeur = ui.input(|i| i.pointer.hover_pos());
+        let survole = !egui::Popup::is_any_open(ui.ctx())
+            && pos_pointeur.is_some_and(|p| {
+                r.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+            });
+        let outils_visibles = if survole {
+            let debut = *self.espace.survol_moniteur_depuis.get_or_insert(maintenant);
+            let ecoule = maintenant - debut;
+            if ecoule < 1.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (1.0 - ecoule).max(0.016),
+                    ));
+                false
+            } else {
+                true
+            }
+        } else {
+            self.espace.survol_moniteur_depuis = None;
+            false
+        };
+
+        let pilule_zone = Rect::from_min_size(
+            r.min + vec2(8., 8.),
+            vec2((r.width() - 16.).clamp(80., 184.), 30.),
+        );
+        let sur_pilule = outils_visibles && pos_pointeur.is_some_and(|p| pilule_zone.contains(p));
+
         let zone = if compact {
             Rect::from_min_size(r.min + vec2(4., 4.), vec2(h - 8., h - 8.))
         } else {
             r.shrink(8.)
         };
-        if let Some((_, image, _)) = &archive {
+        if self.ecran_bureau {
+            let cadre_ecran = crate::ui::lcd_panel::fit_lcd(
+                zone.shrink(6.),
+                &self.machine.periph.display,
+            );
+            let p = ui.painter();
+            p.rect_filled(cadre_ecran.expand(4.), 12., Color32::from_rgb(14, 15, 26));
+            p.rect_stroke(
+                cadre_ecran.expand(4.),
+                12.,
+                Stroke::new(1.2f32, TRAIT),
+                egui::StrokeKind::Outside,
+            );
+            let image_ecran = if let Some((_, image, _)) = &archive {
+                image.as_ref()
+            } else if self.machine.periph.display.is_enabled {
+                self.ecran.as_ref()
+            } else {
+                None
+            };
+            if let Some(texture) = image_ecran {
+                p.image(
+                    texture.id(),
+                    cadre_ecran,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                p.rect_filled(cadre_ecran, 6., Color32::BLACK);
+            }
+            if archive.is_none() && !sur_pilule {
+                let mut enfant = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("moniteur-ecran")
+                        .max_rect(cadre_ecran),
+                );
+                let rep = enfant.allocate_rect(cadre_ecran, Sense::click_and_drag());
+                if !egui::Popup::is_any_open(ui.ctx()) && rep.hovered() {
+                    for (button, command) in [
+                        (egui::PointerButton::Primary, self.souris.primaire),
+                        (egui::PointerButton::Middle, self.souris.milieu),
+                    ] {
+                        let pin = match command {
+                            crate::touches::Bouton::A => Some(Machine::BOUTON_A),
+                            crate::touches::Bouton::B => Some(Machine::BOUTON_B),
+                            crate::touches::Bouton::C => Some(Machine::BOUTON_C),
+                            crate::touches::Bouton::Molette => Some(Machine::BOUTON_MOLETTE),
+                            _ => None,
+                        };
+                        if let Some(pin) = pin {
+                            if rep.clicked_by(button) {
+                                self.presser(pin);
+                            } else if ui.ctx().input(|i| i.pointer.button_down(button))
+                                && !rep.dragged()
+                            {
+                                self.maintenir(pin);
+                            }
+                        }
+                    }
+                    let crans = crate::ui::lcd_panel::crans_defilement(ui.ctx(), true);
+                    if crans != 0 {
+                        self.tourner_molette(crans);
+                    }
+                }
+            }
+        } else if let Some((_, image, _)) = &archive {
             let mut enfant = ui.new_child(egui::UiBuilder::new().id_salt("archive").max_rect(zone));
             enfant.set_clip_rect(ui.clip_rect().intersect(zone));
             self.rendre_console(ui.ctx(), &mut enfant, zone, Some(image.as_ref()));
         } else {
             self.apercu_console(ui, zone);
+        }
+
+        if outils_visibles {
+            let mut barre = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("moniteur-outils")
+                    .max_rect(pilule_zone),
+            );
+            barre.spacing_mut().item_spacing = vec2(4., 0.);
+            barre.spacing_mut().button_padding = vec2(7., 3.);
+            barre.spacing_mut().interact_size.y = 22.;
+            Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(19, 20, 34, 220))
+                .stroke((1.0f32, TRAIT))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(5, 3))
+                .show(&mut barre, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut change = false;
+                        if ui
+                            .add_enabled(
+                                self.zoom_bureau > 0.71,
+                                egui::Button::new(RichText::new("−").size(13.)),
+                            )
+                            .on_hover_text(self.i18n.t("moniteur.zoom_out"))
+                            .clicked()
+                        {
+                            self.zoom_bureau = (self.zoom_bureau - 0.15).clamp(0.7, 1.6);
+                            change = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                self.zoom_bureau < 1.59,
+                                egui::Button::new(RichText::new("+").size(13.)),
+                            )
+                            .on_hover_text(self.i18n.t("moniteur.zoom_in"))
+                            .clicked()
+                        {
+                            self.zoom_bureau = (self.zoom_bureau + 0.15).clamp(0.7, 1.6);
+                            change = true;
+                        }
+                        let libelle_ecran = RichText::new(self.i18n.t("moniteur.lcd")).size(12.);
+                        if ui
+                            .selectable_label(self.ecran_bureau, libelle_ecran)
+                            .on_hover_text(self.i18n.t(if self.ecran_bureau {
+                                "moniteur.show_shell"
+                            } else {
+                                "moniteur.screen_only"
+                            }))
+                            .clicked()
+                        {
+                            self.ecran_bureau = !self.ecran_bureau;
+                            change = true;
+                        }
+                        if change {
+                            self.retenir_la_partie();
+                        }
+                    });
+                });
         }
         let mut detail = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 4.;
