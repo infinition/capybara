@@ -719,6 +719,8 @@ pub struct EtatMission {
     pub index: usize,
     pub nom: &'static str,
     pub complete: bool,
+    pub actuel: u32,
+    pub cible: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1301,10 +1303,25 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
     if neon {
         let flags = lire_u32(p, NEON_MISSION_FLAGS[0]).unwrap_or(0);
         for i in 0..22 {
+            let cible = MISSION_TARGETS[i];
+            let (off, bytes) = MISSION_OFFSETS_NEON[i];
+            let actuel = if bytes > 0 {
+                let mut cur = 0u32;
+                for k in 0..bytes {
+                    cur += p.get(off + k).copied().unwrap_or(0).count_ones();
+                }
+                cur
+            } else if i == 13 {
+                lire_u32(p, off).unwrap_or(0)
+            } else {
+                lire_u16(p, off).unwrap_or(0) as u32
+            };
             missions.push(EtatMission {
                 index: i,
                 nom: NOMS_MISSIONS[i],
                 complete: (flags & (1 << i)) != 0,
+                actuel,
+                cible,
             });
         }
     } else {
@@ -1314,11 +1331,28 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
             0
         };
         for i in 0..22 {
+            let cible = MISSION_TARGETS[i];
             let bit = (0xF4 + shift) * 8 + i;
+            let off = MISSION_OFFSETS_STD[i] + shift;
+            let actuel = if i >= 16 {
+                let mut cur = 0u32;
+                for k in 0..(cible as usize) {
+                    if bit_page(p, off * 8 + k) {
+                        cur += 1;
+                    }
+                }
+                cur
+            } else if i == 13 {
+                lire_u32(p, off).unwrap_or(0)
+            } else {
+                lire_u16(p, off).unwrap_or(0) as u32
+            };
             missions.push(EtatMission {
                 index: i,
                 nom: NOMS_MISSIONS[i],
                 complete: bit_page(p, bit),
+                actuel,
+                cible,
             });
         }
     }

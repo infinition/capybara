@@ -77,6 +77,7 @@ pub(super) struct Espace {
     pub saisie_gp: String,
     pub action_bonus: Option<ActionBonus>,
     pub bonus_onglet: usize,
+    pub objets_sous_onglet: usize,
     pub filtre_objets: String,
     pub categorie_objets: u8,
     pub sac_seulement: bool,

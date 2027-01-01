@@ -33,6 +33,7 @@ pub(crate) struct PartenaireActif {
     pub nom_tama: String,
     pub slot: String,
     pub edition_nom: String,
+    pub temporaire: bool,
     pub texture_ecran: Option<TextureHandle>,
     pub boutons_tenus: [bool; 4], // [A, B, C, Molette]
     pub impulsion_restante: [u8; 4],
@@ -164,12 +165,22 @@ pub(crate) fn scanner_sauvegardes_partenaires(
         if lower.contains("mylab") || lower.contains("my_lab") {
             continue;
         }
-        let Ok(rom) = std::fs::read(fw) else {
+        let Ok(brut) = std::fs::read(fw) else {
             continue;
         };
-        if rom.len() < 0x1000000 {
+        if brut.len() < 0x1000000 {
             continue;
         }
+        // Dechiffre le dump si necessaire pour obtenir la meme empreinte que Machine::load_firmware_file.
+        let rom = if crate::emulator::sonix::SonixImage::is_sonix(&brut) {
+            let key = crate::emulator::loader::resolve_device_key(fw);
+            match crate::emulator::sonix::SonixImage::load(&brut, key) {
+                Ok(img) if img.decrypted => img.flash,
+                _ => continue,
+            }
+        } else {
+            brut
+        };
         let emp = sauvegarde::empreinte(fw, &rom);
         let slots = sauvegarde::emplacements(&emp);
         if slots.is_empty() {
@@ -186,7 +197,16 @@ pub(crate) fn scanner_sauvegardes_partenaires(
             let Ok(sav) = sauvegarde::Sauvegarde::lire(&chemin_save) else {
                 continue;
             };
-            let Some(resume) = compagnon::resumer_pages(&sav.pages, &rom, edition, false) else {
+            // Exclut les sauvegardes jamais initialisees (pile neuve / reglage horloge non termine).
+            if sav.est_vide()
+                || sav.compteur == 0
+                || sav.alarme == 0
+                || sav.registres_systeme.is_empty()
+            {
+                continue;
+            }
+            // Exige une page de reglages ecrite dans la sauvegarde (sans repli sur la ROM d'usine).
+            let Some(resume) = compagnon::resumer_pages(&sav.pages, &[], edition, false) else {
                 continue;
             };
             if !resume.vivant {
@@ -246,6 +266,8 @@ impl TamagotchiApp {
         self.machine.periph.uart.vider_la_ligne();
 
         let mut m = Machine::new();
+        m.device_key =
+            crate::emulator::loader::resolve_device_key(&cible.firmware).or(self.machine.device_key);
         if let Err(err) = m.load_firmware_file(&cible.firmware) {
             self.espace.erreur = Some(err);
             return;
@@ -265,9 +287,10 @@ impl TamagotchiApp {
             nom_tama: cible.nom_tama.clone(),
             slot: cible.slot.clone(),
             edition_nom: cible.edition_nom.clone(),
+            temporaire: false,
             texture_ecran: None,
             boutons_tenus: [false; 4],
-            impulsion_restante: [0, 8, 0, 0], // Reveil doux par B
+            impulsion_restante: [0, 24, 0, 0], // Reveil doux par B
         };
         if part.machine.en_veille_profonde() {
             part.machine.reveiller_par_broche();
@@ -282,9 +305,80 @@ impl TamagotchiApp {
         ));
     }
 
+    /// Connecte une copie temporaire en memoire de la console Paradise active,
+    /// deja configuree et prete pour Playdate / Breed / Cadeau sans toucher a la sauvegarde.
+    pub(crate) fn demarrer_partenaire_copie(&mut self) {
+        if self.machine.periph.display.my_lab {
+            return;
+        }
+        let Some(fw_str) = self.machine.firmware_path.clone() else {
+            return;
+        };
+        let fw_path = PathBuf::from(&fw_str);
+        let Some(etat) = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition)
+        else {
+            self.espace.erreur = Some(self.i18n.t("bonus.no_save"));
+            return;
+        };
+        if !etat.vivant {
+            self.espace.erreur = Some(self.i18n.t("bonus.no_save"));
+            return;
+        }
+        let nom_tama = self.espace.catalogue.nom_personnage(etat.id);
+        let (_, edition_nom) = nom_edition_fichier(&fw_path);
+        let slot_lbl = self.i18n.t("bonus.link_clone_slot");
+        let mut snap = sauvegarde::Sauvegarde::depuis(&self.machine);
+        if snap.compteur < 2 {
+            snap.compteur = 10;
+            snap.alarme = 9;
+        }
+
+        self.arreter_partenaire(true);
+        self.uart_bridge.disconnect();
+        self.machine.periph.uart.vider_la_ligne();
+
+        let mut m = Machine::new();
+        m.device_key = self
+            .machine
+            .device_key
+            .or_else(|| crate::emulator::loader::resolve_device_key(&fw_path));
+        if let Err(err) = m.load_firmware_file(&fw_path) {
+            self.espace.erreur = Some(err);
+            return;
+        }
+        snap.appliquer(&mut m);
+        m.remplacer_la_pile();
+        m.reset();
+        m.is_running = true;
+        m.periph.uart.vider_la_ligne();
+
+        let mut part = PartenaireActif {
+            machine: m,
+            encodeur: crate::molette::Encodeur::default(),
+            nom_tama: nom_tama.clone(),
+            slot: slot_lbl.clone(),
+            edition_nom,
+            temporaire: true,
+            texture_ecran: None,
+            boutons_tenus: [false; 4],
+            impulsion_restante: [0, 24, 0, 0],
+        };
+        if part.machine.en_veille_profonde() {
+            part.machine.reveiller_par_broche();
+        }
+        if self.vitesse == 0.0 {
+            self.vitesse = 1.0;
+        }
+        self.partenaire = Some(part);
+        self.espace.information = Some(self.i18n.t_args(
+            "bonus.link_connected",
+            &[("name", &nom_tama), ("slot", &slot_lbl)],
+        ));
+    }
+
     pub(crate) fn arreter_partenaire(&mut self, sauvegarder: bool) {
         if let Some(mut part) = self.partenaire.take() {
-            if sauvegarder {
+            if sauvegarder && !part.temporaire {
                 let _ = part.machine.ecrire_sauvegarde();
             }
             self.machine.periph.uart.vider_la_ligne();
@@ -324,7 +418,7 @@ impl TamagotchiApp {
 
             if self.partenaire.is_some() {
                 let mut deconnecter = false;
-                let (nom, slot, ed, veille, tex) = {
+                let (nom, slot, ed, veille, temporaire, tex) = {
                     let part = self.partenaire.as_mut().unwrap();
                     let tex = part.rafraichir_texture(ctx);
                     (
@@ -332,6 +426,7 @@ impl TamagotchiApp {
                         part.slot.clone(),
                         part.edition_nom.clone(),
                         part.machine.en_veille_profonde(),
+                        part.temporaire,
                         tex,
                     )
                 };
@@ -367,7 +462,7 @@ impl TamagotchiApp {
                                     let rep = ui.button(lbl);
                                     part.boutons_tenus[idx] = rep.is_pointer_button_down_on();
                                     if rep.clicked() {
-                                        part.impulsion_restante[idx] = 6;
+                                        part.impulsion_restante[idx] = 30;
                                     }
                                 }
                             });
@@ -379,32 +474,54 @@ impl TamagotchiApp {
                                     part.encodeur.tourner(1);
                                 }
                                 if veille && ui.button(self.i18n.t("bonus.link_wake")).clicked() {
-                                    part.impulsion_restante[1] = 8;
+                                    part.impulsion_restante[1] = 24;
                                     part.machine.reveiller_par_broche();
                                 }
                             });
                         }
                         ui.add_space(8.);
-                        if bouton(ui, self.i18n.t("bonus.link_disconnect")) {
+                        let lbl_disc = if temporaire {
+                            self.i18n.t("bonus.link_disconnect_temp")
+                        } else {
+                            self.i18n.t("bonus.link_disconnect")
+                        };
+                        if bouton(ui, lbl_disc) {
                             deconnecter = true;
                         }
                     });
                 });
                 if deconnecter {
-                    self.arreter_partenaire(true);
+                    self.arreter_partenaire(!temporaire);
                     self.espace.partenaires_cle.clear();
-                    self.espace.information = Some(self.i18n.t("bonus.link_disconnected"));
+                    self.espace.information = Some(self.i18n.t(if temporaire {
+                        "bonus.link_disconnected_temp"
+                    } else {
+                        "bonus.link_disconnected"
+                    }));
                 }
                 return;
             }
 
             self.assurer_partenaires_locaux(false);
+            let actif_vivant = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition)
+                .is_some_and(|e| e.vivant);
+            let mut lancer_copie = false;
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(actif_vivant, egui::Button::new(self.i18n.t("bonus.link_clone")))
+                    .clicked()
+                {
+                    lancer_copie = true;
+                }
                 if ui.button(self.i18n.t("bonus.link_rescan")).clicked() {
                     self.espace.actualiser();
                     self.assurer_partenaires_locaux(true);
                 }
             });
+            if lancer_copie {
+                self.demarrer_partenaire_copie();
+                return;
+            }
             ui.add_space(6.);
 
             if self.espace.partenaires_locaux.is_empty() {
@@ -505,5 +622,53 @@ impl TamagotchiApp {
                 self.demarrer_partenaire(&cible);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn verif_partenaire_neon_local() {
+        let fws = sauvegarde::firmwares_connus();
+        let parts = scanner_sauvegardes_partenaires(&fws, None, "", true);
+        println!("Partenaires prets trouves: {}", parts.len());
+        for p in &parts {
+            println!("  - {} ({}) [{}] Lv.{} age={}", p.nom_tama, p.slot, p.edition_nom, p.resume.niveau, p.resume.age);
+            assert_ne!(p.slot, "partie", "ne doit pas inclure une sauvegarde non initialisee");
+        }
+        if let Some(cible) = parts.first() {
+            let mut m = Machine::new();
+            m.device_key = crate::emulator::loader::resolve_device_key(&cible.firmware);
+            m.load_firmware_file(&cible.firmware).unwrap();
+            m.ouvrir_sauvegarde(cible.chemin_save.clone()).unwrap();
+            m.remplacer_la_pile();
+            m.reset();
+            m.is_running = true;
+            for i in 0..1400 {
+                if i == 800 {
+                    m.appuyer(Machine::BOUTON_B);
+                    if m.en_veille_profonde() {
+                        m.reveiller_par_broche();
+                    }
+                } else if i == 830 {
+                    m.relacher(Machine::BOUTON_B);
+                }
+                let _ = m.run_frame();
+            }
+            let table = crate::emulator::scenes::TableScenes::reperer(
+                &m.bus.flash.data,
+                m.periph.xip.base,
+            );
+            let scene = crate::emulator::scenes::lire(&m.bus.sram.data, m.edition)
+                .and_then(|(id, _)| table.as_ref().and_then(|t| t.nom(id)).map(|n| (id, n.to_string())));
+            println!("Scene partenaire apres boot: {:?} (veille={})", scene, m.en_veille_profonde());
+            if let Some((_, ref nom)) = scene {
+                assert!(!nom.contains("INIT") && !nom.contains("CLOCK") && !nom.contains("SETTING_TIME"),
+                    "ne doit pas demander le reglage initial: {nom}");
+            }
+        }
     }
 }
