@@ -329,6 +329,38 @@ impl TamagotchiApp {
         }
     }
 
+    /// Synchronise l'horloge avec le PC juste apres une restauration de point
+    /// de reprise, sans creer de second point protege en doublon.
+    pub(super) fn synchroniser_horloge_apres_restauration(&mut self) -> bool {
+        if self.machine.empreinte.is_none() {
+            return false;
+        }
+        let cible = horloge_pc_locale();
+        let rtc = self.machine.periph.snsys.secondes;
+        let res = if self.machine.periph.display.my_lab {
+            compagnon::synchroniser_horloge_mylab(&self.machine.bus.flash.data, cible, rtc)
+        } else {
+            compagnon::synchroniser_horloge_paradise(
+                &self.machine.bus.flash.data,
+                self.machine.edition,
+                cible,
+                rtc,
+            )
+        };
+        let Ok(modif) = res else {
+            return false;
+        };
+        compagnon::appliquer_modif_flash(&mut self.machine, &modif);
+        let _ = self.machine.ecrire_sauvegarde();
+        let snap_sav = sauvegarde::Sauvegarde::depuis(&self.machine);
+        snap_sav.appliquer(&mut self.machine);
+        self.machine.remplacer_la_pile();
+        let tournait = self.machine.is_running;
+        self.machine.reset();
+        self.machine.is_running = tournait;
+        true
+    }
+
     fn appliquer_solde_flash(&mut self, apres: u32) {
         let res = if self.machine.periph.display.my_lab {
             compagnon::modifier_points_mylab(&self.machine.bus.flash.data, apres)

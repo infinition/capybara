@@ -111,6 +111,7 @@ pub(super) struct Espace {
     pub avant: Option<(ShellColor, crate::gui::fond::Habillage)>,
     pub vues: std::collections::HashMap<PathBuf, super::parties::Vue>,
     pub confirmation: Option<(String, bool)>,
+    pub sync_confirmation: bool,
     pub secours: bool,
     pub images: bool,
     pub filtre_proteges: bool,
@@ -1725,6 +1726,12 @@ impl TamagotchiApp {
                 .checkbox(
                     &mut self.pause_apres_reprise,
                     self.i18n.t("prefs.pause_restore"),
+                )
+                .changed();
+            modif |= ui
+                .checkbox(
+                    &mut self.sync_horloge_apres_reprise,
+                    self.i18n.t("prefs.sync_restore"),
                 )
                 .changed();
             info(ui, self.i18n.t("prefs.time"));

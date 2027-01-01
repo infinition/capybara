@@ -939,6 +939,8 @@ impl TamagotchiApp {
                                 };
                                 if ui.add(bouton_action).clicked() {
                                     self.espace.apercu = Some(fichier.clone());
+                                    self.espace.sync_confirmation =
+                                        self.sync_horloge_apres_reprise;
                                     self.espace.confirmation = Some((fichier.clone(), true));
                                 }
                                 if !protege && ui.button(self.i18n.t("save.lock")).clicked() {
@@ -969,6 +971,12 @@ impl TamagotchiApp {
                                     } else {
                                         "save.ask"
                                     }));
+                                    if restore {
+                                        ui.checkbox(
+                                            &mut self.espace.sync_confirmation,
+                                            self.i18n.t("save.sync_clock_after"),
+                                        );
+                                    }
                                     if ui
                                         .button(self.i18n.t(if restore {
                                             if self.espace.secours {
@@ -1022,7 +1030,7 @@ impl TamagotchiApp {
         info(ui, self.i18n.t("save.pin"));
         match action {
             Some((i, 0)) => self.reprises.oublier(i),
-            Some((i, 1)) => self.revenir_au_point(i),
+            Some((i, 1)) => self.revenir_au_point(i, self.espace.sync_confirmation),
             Some((i, 2)) => self.reprises.proteger(i),
             Some((i, 3)) => self.exporter_un_point(i),
             _ => {}

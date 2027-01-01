@@ -289,6 +289,8 @@ pub struct TamagotchiApp {
     pub ecran_bureau: bool,
     /// Mettre en pause apres une restauration de sauvegarde ou de point de reprise.
     pub pause_apres_reprise: bool,
+    /// Synchroniser l'horloge avec le PC apres une restauration de point de reprise.
+    pub sync_horloge_apres_reprise: bool,
     /// Fenetre du mode jeu maintenue au dessus des autres.
     pub toujours_devant: bool,
     /// Debit atteint, en pas par seconde. C'est le seul chiffre qui dit si
@@ -589,6 +591,7 @@ impl TamagotchiApp {
             zoom_bureau: 1.0,
             ecran_bureau: false,
             pause_apres_reprise: false,
+            sync_horloge_apres_reprise: true,
             toujours_devant: false,
             debit: 0.0,
             debit_depart: (0, std::time::Instant::now()),
@@ -809,6 +812,7 @@ impl TamagotchiApp {
                 zoom_bureau: self.zoom_bureau,
                 ecran_bureau: self.ecran_bureau,
                 pause_apres_reprise: self.pause_apres_reprise,
+                sync_horloge_apres_reprise: self.sync_horloge_apres_reprise,
                 screen_only: self.screen_only,
                 screen_scale: self.screen_scale,
                 toujours_devant: self.toujours_devant,
@@ -843,6 +847,7 @@ impl TamagotchiApp {
         };
         self.ecran_bureau = partie.ecran_bureau;
         self.pause_apres_reprise = partie.pause_apres_reprise;
+        self.sync_horloge_apres_reprise = partie.sync_horloge_apres_reprise;
         self.screen_only = partie.screen_only;
         self.screen_scale = partie.screen_scale.clamp(1, 4);
         self.toujours_devant = partie.toujours_devant;
@@ -2042,7 +2047,7 @@ impl TamagotchiApp {
     }
 
     /// Restaure un point de reprise et remet les commandes au repos.
-    fn revenir_au_point(&mut self, indice: usize) {
+    fn revenir_au_point(&mut self, indice: usize, sync_horloge: bool) {
         self.veille = Default::default();
         self.ancre_allure = None;
         let Some(etat) = self.reprises.restaurer(indice) else {
@@ -2072,6 +2077,7 @@ impl TamagotchiApp {
             .map(|p| p.quand.format("%H:%M").to_string())
             .unwrap_or_default();
         self.machine.restaurer(&etat);
+        let horloge_synchro = sync_horloge && self.synchroniser_horloge_apres_restauration();
         self.machine.periph.display.dirty = true;
         self.appuis.clear();
         self.maintenus.clear();
@@ -2079,7 +2085,14 @@ impl TamagotchiApp {
         self.encodeur.vider();
         self.historique.vider();
         self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
-        self.status_msg = Some(format!("{} {}.", self.i18n.choisir("Console revenue a", "Console restored to"), quand));
+        self.status_msg = Some(if horloge_synchro {
+            self.i18n.t_args("save.restored_synced", &[("time", &quand)])
+        } else {
+            format!("{} {}.", self.i18n.choisir("Console revenue a", "Console restored to"), quand)
+        });
+        if horloge_synchro {
+            self.espace.information = self.status_msg.clone();
+        }
     }
 
     fn dessiner_langue(&mut self, ui: &mut egui::Ui) {

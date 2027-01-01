@@ -401,6 +401,7 @@ impl TamagotchiApp {
                 self.aller(Onglet::Sauvegardes);
                 self.espace.images = false;
                 self.espace.apercu = Some(fichier.clone());
+                self.espace.sync_confirmation = self.sync_horloge_apres_reprise;
                 self.espace.confirmation = Some((fichier, true));
                 if let Some(path) = path_opt {
                     self.espace.vues.entry(path.clone()).or_insert_with(|| {

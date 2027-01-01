@@ -560,6 +560,9 @@ pub struct DernierePartie {
     /// Mettre en pause apres une restauration de sauvegarde ou de point de reprise.
     #[serde(default)]
     pub pause_apres_reprise: bool,
+    /// Synchroniser l'horloge avec le PC apres la restauration d'un point de reprise.
+    #[serde(default = "vrai")]
+    pub sync_horloge_apres_reprise: bool,
     #[serde(default)]
     pub screen_only: bool,
     #[serde(default = "screen_scale_default")]
@@ -631,6 +634,7 @@ impl Default for DernierePartie {
             zoom_bureau: 1.0,
             ecran_bureau: false,
             pause_apres_reprise: false,
+            sync_horloge_apres_reprise: true,
             screen_only: false,
             screen_scale: screen_scale_default(),
             toujours_devant: false,
