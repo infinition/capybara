@@ -5,19 +5,23 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Nombre de frames pre-calculees pour la rotation fluide de la molette PNG.
-const FRAMES_MOLETTE: usize = 8;
+const FRAMES_MOLETTE: usize = 12;
 
-/// Calques extraits automatiquement d'une illustration PNG a 7 ilots
-/// (corps, faceplate, calotte, molette, 3 boutons A/B/C).
+/// Calques extraits automatiquement d'une illustration PNG (gabarit Paradise
+/// a 7 ilots avec molette, ou gabarit My Lab sans molette).
 #[derive(Clone)]
 pub(crate) struct CoqueAnimee {
-    /// Corps + calotte d'origine + faceplate originale Capybara + joints bouches.
+    /// Corps + calotte d'origine + joints bouches (et logements de boutons).
     pub corps: TextureHandle,
+    /// Faceplate originale Capybara separee (Paradise), remplacable directement
+    /// par un papier personnalise (`habits.papier`).
+    pub faceplate: Option<(TextureHandle, Rect)>,
+    /// Rectangle normalise (0..1) de la dalle LCD dans le canevas du PNG.
+    pub lcd_rect: Rect,
     /// Sprites des 3 boutons [A, B, C] et leurs rectangles normalises (0..1).
     pub boutons: [(TextureHandle, Rect); 3],
-    /// Frames de la molette qui tourne, et son rectangle normalise (0..1).
-    pub molette_frames: Vec<TextureHandle>,
-    pub molette_rect: Rect,
+    /// Frames de la molette qui tourne et son rectangle normalise (`None` sur My Lab).
+    pub molette: Option<(Vec<TextureHandle>, Rect)>,
     /// Couleur d'accent echantillonnee sur la calotte pour le titre.
     pub couleur_titre: Color32,
 }
@@ -103,26 +107,33 @@ pub(super) fn miniature_coque(ctx: &Context, path: &Path, taille: u32) -> Option
 fn charger_illustration(ctx: &Context, path: &Path) -> Option<Illustration> {
     let rgba = charger_rgba(path, 1536)?;
     let cle = path.to_string_lossy();
-    if let Some(d) = decouper_coque(&rgba) {
+    let decoupe = decouper_coque(&rgba).or_else(|| decouper_coque_mylab(&rgba));
+    if let Some(d) = decoupe {
         let apercu = vers_texture(ctx, format!("apercu:{cle}"), &d.apercu);
         let corps = vers_texture(ctx, format!("corps:{cle}"), &d.corps);
+        let faceplate = d
+            .faceplate
+            .map(|(im, rect)| (vers_texture(ctx, format!("face:{cle}"), &im), rect));
         let boutons = std::array::from_fn(|i| {
             let (ref im, rect) = d.boutons[i];
             (vers_texture(ctx, format!("btn{i}:{cle}"), im), rect)
         });
-        let molette_frames = d
-            .molette_frames
-            .iter()
-            .enumerate()
-            .map(|(k, im)| vers_texture(ctx, format!("roue{k}:{cle}"), im))
-            .collect();
+        let molette = d.molette.map(|(frames, rect)| {
+            let texs = frames
+                .iter()
+                .enumerate()
+                .map(|(k, im)| vers_texture(ctx, format!("roue{k}:{cle}"), im))
+                .collect();
+            (texs, rect)
+        });
         Some(Illustration {
             apercu,
             animee: Some(CoqueAnimee {
                 corps,
+                faceplate,
+                lcd_rect: d.lcd_rect,
                 boutons,
-                molette_frames,
-                molette_rect: d.molette_rect,
+                molette,
                 couleur_titre: d.couleur_titre,
             }),
         })
@@ -216,10 +227,11 @@ impl Composante {
 
 struct DecoupeBrute {
     corps: RgbaImage,
+    faceplate: Option<(RgbaImage, Rect)>,
+    lcd_rect: Rect,
     apercu: RgbaImage,
     boutons: [(RgbaImage, Rect); 3],
-    molette_frames: Vec<RgbaImage>,
-    molette_rect: Rect,
+    molette: Option<(Vec<RgbaImage>, Rect)>,
     couleur_titre: Color32,
 }
 
@@ -406,8 +418,15 @@ fn pas_stries_molette(sprite: &RgbaImage) -> f32 {
     meilleur_pas as f32
 }
 
+fn smoothstep(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 /// Genere `FRAMES_MOLETTE` images fluides de la molette en faisant defiler
-/// uniquement les stries interieures dans la silhouette et le contour d'origine.
+/// uniquement les stries interieures dans la silhouette et le contour d'origine,
+/// avec fondu progressif et adoucissement en haut et en bas pour eviter tout
+/// artefact sur les bords courbes.
 fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
     let w = sprite.width() as usize;
     let h = sprite.height() as usize;
@@ -440,15 +459,16 @@ fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
     }
 
     let hauteur_utile = (y_bas - y_haut) as f32;
-    let bande_haut = (y_haut as f32 + hauteur_utile * 0.24).round();
-    let periode = (pas * 2.0).min(hauteur_utile * 0.52).max(pas);
-    let marge_x = ((w as f32 * 0.08).round() as usize).clamp(5, 11);
-    let fondu_x = 5.0f32;
-    let marge_y = ((hauteur_utile * 0.07).round() as usize).clamp(8, 18);
-    let fondu_y = 10.0f32;
+    let y_milieu = (y_haut + y_bas) as f32 * 0.5;
+    // On echantillonne une strie centrale propre avec fondu croise aux bords
+    // de periode pour une boucle rigoureusement sans couture.
+    let bande_haut = (y_milieu - pas * 0.5).clamp(y_haut as f32 + 12.0, y_bas as f32 - pas - 12.0);
+    let marge_x = ((w as f32 * 0.085).round() as usize).clamp(5, 12);
+    let fondu_x = 7.0f32;
+    let marge_y = ((hauteur_utile * 0.075).round() as usize).clamp(10, 20);
+    let fondu_y = (hauteur_utile * 0.17).max(16.0);
 
     let mut frames = Vec::with_capacity(FRAMES_MOLETTE);
-    frames.push(sprite.clone());
 
     let echantillon = |fx: f32, fy: f32| -> [f32; 4] {
         let x0 = (fx.floor() as isize).clamp(0, w as isize - 1) as u32;
@@ -470,7 +490,37 @@ fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
         out
     };
 
-    for f in 1..FRAMES_MOLETTE {
+    // Echantillon periodique sans couture : fond progressivement le haut et le bas
+    // de la periode avec la strie voisine.
+    let echantillon_periodique = |u: f32, phase_y: f32| -> [f32; 4] {
+        let r = phase_y.rem_euclid(pas);
+        let sy_a = bande_haut + r;
+        let sy_a_idx = (sy_a.round() as usize).clamp(y_haut + 1, y_bas.saturating_sub(1));
+        let sx_a = x_gauche[sy_a_idx] as f32
+            + u * (x_droite[sy_a_idx].saturating_sub(x_gauche[sy_a_idx])) as f32;
+        let a = echantillon(sx_a, sy_a);
+
+        // Si une seconde periode existe au-dessus/en-dessous, fondu croise doux
+        // sur les 22 % proches de la jonction de boucle.
+        let marge_boucle = pas * 0.22;
+        if r < marge_boucle && bande_haut + r + pas < y_bas as f32 - 10.0 {
+            let sy_b = bande_haut + r + pas;
+            let sy_b_idx = (sy_b.round() as usize).clamp(y_haut + 1, y_bas.saturating_sub(1));
+            let sx_b = x_gauche[sy_b_idx] as f32
+                + u * (x_droite[sy_b_idx].saturating_sub(x_gauche[sy_b_idx])) as f32;
+            let b = echantillon(sx_b, sy_b);
+            let k = smoothstep(r / marge_boucle);
+            let mut out = [0.0f32; 4];
+            for c in 0..4 {
+                out[c] = b[c] * (1.0 - k) + a[c] * k;
+            }
+            out
+        } else {
+            a
+        }
+    };
+
+    for f in 0..FRAMES_MOLETTE {
         let decalage = (f as f32 / FRAMES_MOLETTE as f32) * pas;
         let mut img = sprite.clone();
         for y in (y_haut + marge_y)..=(y_bas.saturating_sub(marge_y)) {
@@ -479,18 +529,16 @@ fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
             }
             let larg_y = (x_droite[y] - x_gauche[y]) as f32;
             let dy_bord = (y - (y_haut + marge_y)).min(y_bas.saturating_sub(marge_y) - y) as f32;
-            let wy = (dy_bord / fondu_y).clamp(0.0, 1.0);
+            let wy = smoothstep(dy_bord / fondu_y);
 
-            // Ombrage cylindrique leger pres du haut et du bas de la roue.
+            // Ombrage cylindrique et adoucissement doux vers les extremites haut/bas.
             let t_cyl = (y - y_haut) as f32 / hauteur_utile;
-            let cyl = 0.86 + 0.14 * (t_cyl * std::f32::consts::PI).sin();
+            let sin_cyl = (t_cyl * std::f32::consts::PI).sin();
+            let cyl = 0.80 + 0.20 * sin_cyl.powf(0.65);
+            // Petit flou vertical progressif pres des bords haut/bas de la roue.
+            let flou_r = (1.0 - wy) * 3.0;
 
-            let sy = bande_haut + (y as f32 - bande_haut - decalage).rem_euclid(periode);
-            let sy_idx = (sy.round() as usize).clamp(y_haut + 1, y_bas.saturating_sub(1));
-            if x_droite[sy_idx] <= x_gauche[sy_idx] + 4 {
-                continue;
-            }
-            let larg_sy = (x_droite[sy_idx] - x_gauche[sy_idx]) as f32;
+            let phase_y = y as f32 - bande_haut - decalage;
 
             for x in (x_gauche[y] + marge_x)..=(x_droite[y].saturating_sub(marge_x)) {
                 let orig = sprite.get_pixel(x as u32, y as u32).0;
@@ -499,14 +547,25 @@ fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
                 }
                 let dx_bord = (x - (x_gauche[y] + marge_x))
                     .min(x_droite[y].saturating_sub(marge_x) - x) as f32;
-                let wx = (dx_bord / fondu_x).clamp(0.0, 1.0);
+                let wx = smoothstep(dx_bord / fondu_x);
                 let poids = wx * wy;
-                if poids <= 0.01 {
+                if poids <= 0.005 {
                     continue;
                 }
                 let u = (x - x_gauche[y]) as f32 / larg_y;
-                let sx = x_gauche[sy_idx] as f32 + u * larg_sy;
-                let src = echantillon(sx, sy);
+                let src = if flou_r > 0.35 {
+                    let s0 = echantillon_periodique(u, phase_y - flou_r);
+                    let s1 = echantillon_periodique(u, phase_y);
+                    let s2 = echantillon_periodique(u, phase_y + flou_r);
+                    [
+                        0.25 * s0[0] + 0.50 * s1[0] + 0.25 * s2[0],
+                        0.25 * s0[1] + 0.50 * s1[1] + 0.25 * s2[1],
+                        0.25 * s0[2] + 0.50 * s1[2] + 0.25 * s2[2],
+                        0.25 * s0[3] + 0.50 * s1[3] + 0.25 * s2[3],
+                    ]
+                } else {
+                    echantillon_periodique(u, phase_y)
+                };
                 if src[3] < 200.0 {
                     continue;
                 }
@@ -536,8 +595,12 @@ fn peindre_faceplate_originale(
     lcd_box: (u32, u32, u32, u32),
 ) {
     let w = out.width();
-    let h = out.height();
     let (lx0, ly0, lx1, ly1) = lcd_box;
+    // Recouvre de 4 px sous le bord du LCD pour eliminer tout jour de 1 px a droite/bas.
+    let skip_x0 = lx0 + 4;
+    let skip_y0 = ly0 + 4;
+    let skip_x1 = lx1.saturating_sub(4);
+    let skip_y1 = ly1.saturating_sub(4);
     let fx0 = face_comp.x0;
     let fy0 = face_comp.y0;
     let fw = face_comp.largeur().max(1) as f32;
@@ -573,7 +636,7 @@ fn peindre_faceplate_originale(
 
     for y in fy0..=face_comp.y1 {
         for x in fx0..=face_comp.x1 {
-            if x >= lx0 && x <= lx1 && y >= ly0 && y <= ly1 {
+            if x >= skip_x0 && x <= skip_x1 && y >= skip_y0 && y <= skip_y1 {
                 continue;
             }
             let idx = (y * w + x) as usize;
@@ -788,9 +851,9 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         }
     }
 
-    // 2. Bouche l'interstice autour de la faceplate (dilatation du masque
-    //    derriere le corps et la calotte, hors zone LCD).
-    let dil = ((wf * 0.012).round() as i32).clamp(4, 14);
+    // 2. Calque separe pour la faceplate (remplacable facilement par un papier
+    //    personnalise) + joint sombre sur la bordure externe de la faceplate.
+    let dil = ((wf * 0.015).round() as i32).clamp(5, 18);
     let mut face_mask_dil = vec![false; total];
     for y in face_c.y0..=face_c.y1 {
         for x in face_c.x0..=face_c.x1 {
@@ -808,22 +871,36 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
             }
         }
     }
+    let mut faceplate_img = RgbaImage::new(w, h);
+    let skip_x0 = lx0 + 4;
+    let skip_y0 = ly0 + 4;
+    let skip_x1 = lx1.saturating_sub(4);
+    let skip_y1 = ly1.saturating_sub(4);
     for y in face_c.y0.saturating_sub(dil as u32)..=(face_c.y1 + dil as u32).min(h - 1) {
         for x in face_c.x0.saturating_sub(dil as u32)..=(face_c.x1 + dil as u32).min(w - 1) {
-            if x >= lx0 && x <= lx1 && y >= ly0 && y <= ly1 {
+            if x >= skip_x0 && x <= skip_x1 && y >= skip_y0 && y <= skip_y1 {
                 continue;
             }
             if face_mask_dil[(y * w + x) as usize] {
-                corps_img.put_pixel(x, y, joint_rgba);
+                faceplate_img.put_pixel(x, y, joint_rgba);
             }
         }
     }
+    peindre_faceplate_originale(
+        &mut faceplate_img,
+        &labels,
+        face_c,
+        cap_col,
+        body_col,
+        (lx0, ly0, lx1, ly1),
+    );
 
-    // 3. Logements sombres sous les 3 boutons (bouchent les anneaux transparents).
+    // 3. Logements sombres sous les 3 boutons : rayon suffisant (0.74x) pour
+    //    recouvrir entierement le trou dans le corps et supprimer tout jour.
     for bc in &boutons_c {
         let cx = bc.cx();
         let cy = bc.cy();
-        let r = bc.largeur().max(bc.hauteur()) as f32 * 0.62;
+        let r = bc.largeur().max(bc.hauteur()) as f32 * 0.74;
         let x0 = ((cx - r - 2.0).max(0.0)) as u32;
         let x1 = ((cx + r + 2.0).min(wf - 1.0)) as u32;
         let y0 = ((cy - r - 2.0).max(0.0)) as u32;
@@ -841,18 +918,7 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         }
     }
 
-    // 4. Peint la faceplate originale Capybara dans le masque exact de la
-    //    faceplate retiree.
-    peindre_faceplate_originale(
-        &mut corps_img,
-        &labels,
-        face_c,
-        cap_col,
-        body_col,
-        (lx0, ly0, lx1, ly1),
-    );
-
-    // 5. Pose 100 % des pixels d'origine du corps et de la calotte par dessus.
+    // 4. Pose 100 % des pixels d'origine du corps et de la calotte par dessus.
     for y in 0..h {
         for x in 0..w {
             let idx = (y * w + x) as usize;
@@ -899,7 +965,14 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     let molette_frames = animer_molette(&molette_base);
 
     // 7. Compose un apercu statique propre (sans faceplate Bandai) pour les vignettes.
-    let mut apercu = corps_img.clone();
+    let mut apercu = faceplate_img.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let mut dst = *apercu.get_pixel(x, y);
+            melanger_sur(&mut dst, *corps_img.get_pixel(x, y));
+            apercu.put_pixel(x, y, dst);
+        }
+    }
     for (sprite, rect) in boutons
         .iter()
         .map(|(im, r)| (im, *r))
@@ -920,14 +993,120 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         }
     }
 
+    let faceplate_rect = Rect::from_min_max(
+        Pos2::new(
+            face_c.x0.saturating_sub(dil as u32) as f32 / wf,
+            face_c.y0.saturating_sub(dil as u32) as f32 / hf,
+        ),
+        Pos2::new(
+            (face_c.x1 + dil as u32 + 1).min(w) as f32 / wf,
+            (face_c.y1 + dil as u32 + 1).min(h) as f32 / hf,
+        ),
+    );
+
+    let lcd_rect = Rect::from_min_max(
+        Pos2::new(279.0 / 1122.0, 326.0 / 1072.0),
+        Pos2::new(694.0 / 1122.0, 756.0 / 1072.0),
+    );
+
     let titre_rgb = mixer(cap_col, [255, 250, 210], 0.35);
     Some(DecoupeBrute {
         corps: corps_img,
+        faceplate: Some((faceplate_img, faceplate_rect)),
+        lcd_rect,
         apercu,
         boutons,
-        molette_frames,
-        molette_rect,
+        molette: Some((molette_frames, molette_rect)),
         couleur_titre: Color32::from_rgb(titre_rgb[0], titre_rgb[1], titre_rgb[2]),
+    })
+}
+
+/// Detecte et prepare une illustration My Lab (format portrait sans molette,
+/// decoupe LCD centrale transparente et 3 boutons ronds en arc en bas).
+fn decouper_coque_mylab(rgba: &RgbaImage) -> Option<DecoupeBrute> {
+    let w = rgba.width();
+    let h = rgba.height();
+    if w < 128 || h <= w {
+        return None;
+    }
+    // Verifie la presence d'une decoupe LCD transparente au centre de l'oeuf.
+    let cx = w / 2;
+    let cy = h / 2;
+    if rgba.get_pixel(cx, cy)[3] >= 20 {
+        return None;
+    }
+    let mut lx0 = cx;
+    let mut lx1 = cx;
+    let mut ly0 = cy;
+    let mut ly1 = cy;
+    while lx0 > 0 && rgba.get_pixel(lx0 - 1, cy)[3] < 20 {
+        lx0 -= 1;
+    }
+    while lx1 + 1 < w && rgba.get_pixel(lx1 + 1, cy)[3] < 20 {
+        lx1 += 1;
+    }
+    while ly0 > 0 && rgba.get_pixel(cx, ly0 - 1)[3] < 20 {
+        ly0 -= 1;
+    }
+    while ly1 + 1 < h && rgba.get_pixel(cx, ly1 + 1)[3] < 20 {
+        ly1 += 1;
+    }
+    let lw = lx1.saturating_sub(lx0) + 1;
+    let lh = ly1.saturating_sub(ly0) + 1;
+    if lw < w / 4 || lh < h / 5 || lw <= lh {
+        return None;
+    }
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let lcd_rect = Rect::from_min_max(
+        Pos2::new(lx0 as f32 / wf, ly0 as f32 / hf),
+        Pos2::new((lx1 + 1) as f32 / wf, (ly1 + 1) as f32 / hf),
+    );
+
+    // Extrait les 3 boutons ronds turquoise en arc (A, B, C) et peint un
+    // logement sombre dessous pour qu'ils s'enfoncent proprement a l'appui.
+    let mut corps_img = rgba.clone();
+    let centres_norm = [(0.3113_f32, 0.8247_f32), (0.4990, 0.8720), (0.6880, 0.8260)];
+    let rayon = wf * 0.044;
+    let boutons: [(RgbaImage, Rect); 3] = std::array::from_fn(|idx| {
+        let (nx, ny) = centres_norm[idx];
+        let bcx = nx * wf;
+        let bcy = ny * hf;
+        let x0 = ((bcx - rayon - 2.0).max(0.0)) as u32;
+        let y0 = ((bcy - rayon - 2.0).max(0.0)) as u32;
+        let x1 = ((bcx + rayon + 2.0).min(wf - 1.0)) as u32;
+        let y1 = ((bcy + rayon + 2.0).min(hf - 1.0)) as u32;
+        let mut sprite = RgbaImage::new(x1 - x0 + 1, y1 - y0 + 1);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let d = (x as f32 - bcx).hypot(y as f32 - bcy);
+                if d <= rayon + 1.0 {
+                    let a = ((rayon + 1.0 - d).clamp(0.0, 1.5) / 1.5 * 255.0) as u8;
+                    let mut px = *rgba.get_pixel(x, y);
+                    px[3] = ((px[3] as u32 * a as u32) / 255) as u8;
+                    sprite.put_pixel(x - x0, y - y0, px);
+                    if d <= rayon * 0.92 {
+                        corps_img.put_pixel(x, y, Rgba([42, 128, 146, 255]));
+                    }
+                }
+            }
+        }
+        let rect = Rect::from_min_max(
+            Pos2::new(x0 as f32 / wf, y0 as f32 / hf),
+            Pos2::new((x1 + 1) as f32 / wf, (y1 + 1) as f32 / hf),
+        );
+        (sprite, rect)
+    });
+
+    Some(DecoupeBrute {
+        corps: corps_img,
+        faceplate: None,
+        lcd_rect,
+        apercu: rgba.clone(),
+        boutons,
+        molette: None,
+        couleur_titre: Color32::from_rgb(252, 222, 92),
     })
 }
 
@@ -964,9 +1143,10 @@ mod tests {
             fill(&mut img, 192, y, 212, y, Rgba([v, 220, 95, 255]));
         }
         let d = decouper_coque(&img).expect("les 7 composantes doivent etre reconnues");
-        assert_eq!(d.molette_frames.len(), FRAMES_MOLETTE);
-        // La couleur rose Bandai de la faceplate a ete remplacee.
-        let p = d.corps.get_pixel(36, 52);
+        assert_eq!(d.molette.as_ref().unwrap().0.len(), FRAMES_MOLETTE);
+        // La couleur rose Bandai de la faceplate a ete remplacee sur le calque faceplate.
+        let face = &d.faceplate.as_ref().unwrap().0;
+        let p = face.get_pixel(36, 52);
         assert_eq!(p[3], 255);
         assert_ne!(p.0, [240, 100, 180, 255]);
     }

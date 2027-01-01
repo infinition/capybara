@@ -125,20 +125,42 @@ pub(crate) fn coque_png(
     souris: crate::touches::Souris,
     enfonces: Enfonces,
 ) -> Commandes {
-    let g = Gabarit::ajuster(zone);
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-    ui.painter()
-        .rect_filled(g.lcd, 0, Color32::from_rgb(35, 31, 60));
-    if let Some(texture) = ecran {
-        ui.painter().image(texture.id(), g.lcd, uv, Color32::WHITE);
-    }
-
     let mut c = Commandes::default();
     if let Some(anim) = &illustration.animee {
-        // 1. Corps + calotte d'origine + faceplate originale Capybara.
-        ui.painter().image(anim.corps.id(), g.dessin, uv, Color32::WHITE);
+        let dim = anim.corps.size_vec2();
+        let facteur = (zone.width() / dim.x).min(zone.height() / dim.y).max(0.);
+        let dessin = Rect::from_center_size(zone.center(), dim * facteur);
+        let lcd = rect_norm(dessin, anim.lcd_rect);
 
-        // 2. Titre au dessus de la dalle (personnalisable depuis l'Atelier).
+        // 1. Faceplate derriere le corps (Paradise) : remplacable directement par
+        //    un papier personnalise (`habits.papier`) dans l'Atelier.
+        if let Some((ref face_tex, face_norm)) = anim.faceplate {
+            if let Some(papier) = habits.papier {
+                let zone_face = rect_norm(dessin, face_norm);
+                ui.painter().image(papier.id(), zone_face, uv, Color32::WHITE);
+            } else {
+                ui.painter().image(face_tex.id(), dessin, uv, Color32::WHITE);
+            }
+        }
+
+        // 2. Corps + calotte d'origine + logements de boutons.
+        ui.painter().image(anim.corps.id(), dessin, uv, Color32::WHITE);
+
+        // 3. Ecran LCD au premier plan avec un fond debordant de 2 px (zero jour).
+        ui.painter()
+            .rect_filled(lcd.expand(2.0), 3.0, Color32::from_rgb(24, 22, 42));
+        if let Some(texture) = ecran {
+            ui.painter().image(texture.id(), lcd, uv, Color32::WHITE);
+        }
+        ui.painter().rect_stroke(
+            lcd.expand(1.0),
+            2.0,
+            Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(18, 20, 38, 190)),
+            egui::StrokeKind::Outside,
+        );
+
+        // 4. Titre au dessus de la dalle, abaisse pour ne jamais mordre la coque.
         let habillage = habits.reglages;
         if habillage.titre_visible && !habillage.titre.trim().is_empty() {
             let titre_col = habillage
@@ -152,18 +174,18 @@ pub(crate) fn coque_png(
                 titre_col.b(),
                 alpha,
             );
-            let taille = (g.lcd.width() * 0.135 * habillage.titre_taille.clamp(0.3, 3.0))
-                .clamp(6.0, 44.0);
+            let taille = (lcd.width() * 0.112 * habillage.titre_taille.clamp(0.3, 3.0))
+                .clamp(6.0, 38.0);
             let pos = pos2(
-                g.lcd.center().x,
-                g.lcd.min.y
-                    - taille * 0.72
-                    + g.dessin.height() * habillage.titre_dy.clamp(-0.2, 0.2),
+                lcd.center().x,
+                lcd.min.y
+                    - taille * 0.56
+                    + dessin.height() * habillage.titre_dy.clamp(-0.2, 0.2),
             );
             let texte = habillage.titre.trim();
             let fonte = egui::FontId::new(taille, egui::FontFamily::Name("titre".into()));
             let ombre = Color32::from_rgba_unmultiplied(18, 20, 42, (alpha as u32 * 185 / 255) as u8);
-            for d in [vec2(0., 1.6), vec2(-1.0, 0.5), vec2(1.0, 0.5), vec2(0., -0.8)] {
+            for d in [vec2(0., 1.4), vec2(-0.9, 0.4), vec2(0.9, 0.4), vec2(0., -0.7)] {
                 ui.painter()
                     .text(pos + d, egui::Align2::CENTER_CENTER, texte, fonte.clone(), ombre);
             }
@@ -171,18 +193,24 @@ pub(crate) fn coque_png(
                 .text(pos, egui::Align2::CENTER_CENTER, texte, fonte, couleur);
         }
 
-        // 3. Commandes tactiles de l'ecran.
-        commandes_ecran(ui, g.lcd, souris, &mut c);
+        // 5. Commandes tactiles de l'ecran.
+        commandes_ecran(ui, lcd, souris, &mut c);
+        if anim.molette.is_none() {
+            c.molette = EtatBouton::default();
+        }
 
-        // 4. Les 3 boutons illustres A, B, C animes a l'appui.
+        // 6. Les 3 boutons illustres A, B, C animes a l'appui.
         for (((sprite, norm_rect), touche), bas) in anim
             .boutons
             .iter()
             .zip([&mut c.bouton_a, &mut c.bouton_b, &mut c.bouton_c])
             .zip([enfonces.a, enfonces.b, enfonces.c])
         {
-            let base_rect = rect_norm(g.dessin, *norm_rect);
-            let rep = ui.allocate_rect(base_rect.expand(base_rect.width() * 0.12), Sense::click_and_drag());
+            let base_rect = rect_norm(dessin, *norm_rect);
+            let rep = ui.allocate_rect(
+                base_rect.expand(base_rect.width() * 0.14),
+                Sense::click_and_drag(),
+            );
             touche.clique |= rep.clicked();
             touche.maintenu |= rep.is_pointer_button_down_on();
             let appuye = bas || touche.maintenu;
@@ -207,26 +235,39 @@ pub(crate) fn coque_png(
             }
         }
 
-        // 5. Molette illustree animee (rotation des stries + enfoncement a l'appui).
-        let roue_base = rect_norm(g.dessin, anim.molette_rect);
-        let (_, r) = commandes_roue(ui, g.dessin, roue_base, roue_base, &mut c);
-        let n_frames = anim.molette_frames.len().max(1);
-        let idx = ((angle_molette.rem_euclid(1.0) * n_frames as f32).round() as usize) % n_frames;
-        let tex_roue = &anim.molette_frames[idx];
-        let roue_enfoncee = enfonces.molette || c.molette.maintenu || r.is_pointer_button_down_on();
-        let dest_roue = if roue_enfoncee {
-            roue_base.translate(vec2(-roue_base.width() * 0.075, 0.0))
+        // 7. Molette illustree animee (uniquement sur Paradise ; absente sur My Lab).
+        if let Some((ref frames, roue_norm)) = anim.molette {
+            let roue_base = rect_norm(dessin, roue_norm);
+            let (_, r) = commandes_roue(ui, dessin, roue_base, roue_base, &mut c);
+            let n_frames = frames.len().max(1);
+            let idx = ((angle_molette.rem_euclid(1.0) * n_frames as f32).round() as usize)
+                % n_frames;
+            let tex_roue = &frames[idx];
+            let roue_enfoncee =
+                enfonces.molette || c.molette.maintenu || r.is_pointer_button_down_on();
+            let dest_roue = if roue_enfoncee {
+                roue_base.translate(vec2(-roue_base.width() * 0.075, 0.0))
+            } else {
+                roue_base
+            };
+            let teinte_roue = if roue_enfoncee {
+                Color32::from_gray(218)
+            } else {
+                Color32::WHITE
+            };
+            ui.painter().image(tex_roue.id(), dest_roue, uv, teinte_roue);
+            c.antenne = dest_roue;
         } else {
-            roue_base
-        };
-        let teinte_roue = if roue_enfoncee {
-            Color32::from_gray(218)
-        } else {
-            Color32::WHITE
-        };
-        ui.painter().image(tex_roue.id(), dest_roue, uv, teinte_roue);
-        c.antenne = dest_roue;
+            c.antenne = Rect::NOTHING;
+        }
+        c.contour = contour_rectangle_arrondi(dessin, 0., 4);
     } else {
+        let g = Gabarit::ajuster(zone);
+        ui.painter()
+            .rect_filled(g.lcd, 0, Color32::from_rgb(35, 31, 60));
+        if let Some(texture) = ecran {
+            ui.painter().image(texture.id(), g.lcd, uv, Color32::WHITE);
+        }
         // Repli pour un PNG importe qui ne suit pas le gabarit a 7 ilots.
         ui.painter()
             .image(illustration.apercu.id(), g.dessin, uv, Color32::WHITE);
@@ -260,9 +301,9 @@ pub(crate) fn coque_png(
             ui.painter()
                 .rect_filled(g.roue, 12, Color32::from_black_alpha(40));
         }
+        c.contour = contour_rectangle_arrondi(g.dessin, 0., 4);
     }
 
-    c.contour = contour_rectangle_arrondi(g.dessin, 0., 4);
     c
 }
 #[cfg(test)]

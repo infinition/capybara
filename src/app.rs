@@ -1605,7 +1605,7 @@ impl TamagotchiApp {
                 c: self.machine.broche_basse(Machine::BOUTON_C),
                 molette: self.machine.broche_basse(Machine::BOUTON_MOLETTE),
             };
-        let illustration = self.art.choix.as_ref().filter(|_|!self.machine.periph.display.my_lab);
+        let illustration = self.art.choix.as_ref();
         let commandes = if let Some((_,image))=illustration {
             crate::ui::lcd_panel::coque_png(
                 ui,

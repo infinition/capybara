@@ -1005,9 +1005,7 @@ impl TamagotchiApp {
                         } else {
                             self.espace.styles.get(p).cloned()
                         };
-                        let illustration_tex = if lab {
-                            None
-                        } else if courant {
+                        let illustration_tex = if courant {
                             self.art.choix.as_ref().map(|(_, ill)| ill.apercu.clone())
                         } else {
                             style_console
@@ -1219,7 +1217,6 @@ impl TamagotchiApp {
                 }
                 info(ui, self.i18n.t("look.note"));
             }
-            1 if self.machine.periph.display.my_lab => info(ui, self.i18n.t("look.mylab")),
             1 => {
                 info(ui, self.i18n.t("look.desc"));
                 ui.horizontal_wrapped(|ui| {
@@ -1240,13 +1237,31 @@ impl TamagotchiApp {
                         self.art.relire();
                     }
                 });
+                let est_mylab_fichier = |p: &Path| {
+                    let s = p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    s.contains("my lab") || s.contains("mylab")
+                };
+                let images_filtrees: Vec<PathBuf> = self
+                    .art
+                    .images
+                    .iter()
+                    .filter(|p| est_mylab_fichier(p) == self.machine.periph.display.my_lab)
+                    .cloned()
+                    .collect();
                 let (n, w) = colonnes(ui, 106., 3);
-                for range in self.art.images.clone().chunks(n) {
+                for range in images_filtrees.chunks(n) {
                     ui.horizontal(|ui| {
                         for path in range {
                             let nom = path.file_name().unwrap_or_default().to_string_lossy();
                             let label = path.file_stem().unwrap_or_default().to_string_lossy();
-                            let label = label.strip_prefix("Katubug - ").unwrap_or(&label);
+                            let label = label
+                                .strip_prefix("Katubug - ")
+                                .or_else(|| label.strip_prefix("Capybara - "))
+                                .unwrap_or(&label);
                             let (r, rep) = tuile(ui, w, 113., nom == self.fond.illustration, label);
                             if !self.art.miniatures.contains_key(path) {
                                 if let Some(t) = illustrations::miniature_coque(ctx, path, 180) {
@@ -1254,12 +1269,18 @@ impl TamagotchiApp {
                                 }
                             }
                             if let Some(t) = self.art.miniatures.get(path) {
+                                let dim = t.size_vec2();
+                                let cadre = Rect::from_center_size(
+                                    r.center() - vec2(0., 13.),
+                                    vec2(80., 77.),
+                                );
+                                let dest = Rect::from_center_size(
+                                    cadre.center(),
+                                    dim * (cadre.size() / dim).min_elem(),
+                                );
                                 ui.painter().image(
                                     t.id(),
-                                    Rect::from_center_size(
-                                        r.center() - vec2(0., 13.),
-                                        vec2(80., 77.),
-                                    ),
+                                    dest,
                                     Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
                                     Color32::WHITE,
                                 );
