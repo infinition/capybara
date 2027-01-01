@@ -693,6 +693,46 @@ pub fn dossier_du_dump(empreinte: &str) -> PathBuf {
     dossier_racine().join(empreinte)
 }
 
+/// Retrouve le dossier contenant `habillage.json` pour un dump connu, sans
+/// relire ni hacher les 16 Mo du fichier.
+pub fn dossier_style_pour_dump(chemin_dump: &Path) -> Option<PathBuf> {
+    let nom: String = chemin_dump
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "dump".into())
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let prefixe = format!("{nom}-");
+    let mut meilleur: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entree in std::fs::read_dir(dossier_racine()).ok()?.flatten() {
+        let chemin = entree.path();
+        if !chemin.is_dir() {
+            continue;
+        }
+        let Some(dossier_nom) = chemin.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !dossier_nom.starts_with(&prefixe) {
+            continue;
+        }
+        let habillage = chemin.join("habillage.json");
+        if let Ok(meta) = std::fs::metadata(&habillage) {
+            let date = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            if meilleur.as_ref().is_none_or(|(d, _)| date > *d) {
+                meilleur = Some((date, chemin));
+            }
+        }
+    }
+    meilleur.map(|(_, p)| p)
+}
+
 /// Dossier des points de reprise d'un emplacement de sauvegarde.
 ///
 /// Ils suivent la partie et non la console : deux parties menees sur le meme

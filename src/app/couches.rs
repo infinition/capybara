@@ -485,7 +485,14 @@ impl TamagotchiApp {
 
 });
         if change || recomposer {
+            self.fond.modele = self.shell_color.nom().into();
             self.fond.ecrire(&dossier);
+            if !self.load_path_input.is_empty() {
+                self.espace.styles.insert(
+                    std::path::PathBuf::from(&self.load_path_input),
+                    self.fond.clone(),
+                );
+            }
         }
         if recomposer {
             self.recomposer_les_papiers(ctx);

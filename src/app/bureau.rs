@@ -31,12 +31,20 @@ pub(super) struct Espace {
     pub volet: usize,
 
     pub liste: Vec<PathBuf>,
+    pub styles: std::collections::HashMap<PathBuf, crate::gui::fond::Habillage>,
     ouverture: Option<bool>,
     pub erreur: Option<String>,
 }
 impl Espace {
     pub fn actualiser(&mut self) {
         self.liste = sauvegarde::firmwares_connus();
+        self.styles.clear();
+        for chemin in &self.liste {
+            if let Some(dossier) = sauvegarde::dossier_style_pour_dump(chemin) {
+                self.styles
+                    .insert(chemin.clone(), crate::gui::fond::Habillage::lire(&dossier));
+            }
+        }
     }
 }
 pub(super) fn style(ctx: &Context) {
@@ -272,9 +280,35 @@ fn edition(path: &Path) -> (String, ShellColor, bool) {
         lab,
     )
 }
-pub(super) fn vignette(ui: &Ui, r: Rect, coque: ShellColor, lab: bool) {
+pub(super) fn vignette(
+    ui: &Ui,
+    r: Rect,
+    coque: ShellColor,
+    lab: bool,
+    habillage: Option<&crate::gui::fond::Habillage>,
+) {
     let p = ui.painter();
-    let pal = coque.couleurs();
+    let mut pal = coque.couleurs();
+    if let Some(h) = habillage {
+        if let Some([r, g, b]) = h.corps_couleur {
+            pal.corps = Color32::from_rgb(r, g, b);
+        }
+        if let Some([r, g, b]) = h.chapeau_couleur {
+            pal.calotte = Color32::from_rgb(r, g, b);
+        }
+        if let Some([r, g, b]) = h.bordure_couleur {
+            pal.ombre = Color32::from_rgb(r, g, b);
+        }
+        if let Some([r, g, b]) = h.bouton_couleur {
+            pal.bouton = Color32::from_rgb(r, g, b);
+        }
+        if let Some([r, g, b]) = h.molette_couleur {
+            pal.accent = Color32::from_rgb(r, g, b);
+        }
+        if let Some([r, g, b]) = h.motif_couleur {
+            pal.motif = Color32::from_rgb(r, g, b);
+        }
+    }
     let z = (r.width() / 104.).min(r.height() / 106.);
     let xy = |x, y| r.center() + vec2(x, y) * z;
     let rect = |x, y, w, h| Rect::from_center_size(xy(x, y), vec2(w, h) * z);
@@ -798,7 +832,7 @@ impl TamagotchiApp {
             return;
         }
         if self.machine.empreinte.is_none() && self.art.choix.is_none() {
-            vignette(ui, zone, self.shell_color, false);
+            vignette(ui, zone, self.shell_color, false, Some(&self.fond));
         } else {
             let mut enfant = ui.new_child(egui::UiBuilder::new().max_rect(zone).id_salt("apercu"));
             enfant.set_clip_rect(ui.clip_rect().intersect(zone));
@@ -927,20 +961,62 @@ impl TamagotchiApp {
                         let (r, rep) = tuile(ui, cw, 151., courant, &label);
                         let image =
                             Rect::from_center_size(r.center() - vec2(0., 21.), vec2(86., 88.));
-                        if courant && self.art.choix.is_some() && !lab {
+                        let style_console = if courant {
+                            Some(self.fond.clone())
+                        } else {
+                            self.espace.styles.get(p).cloned()
+                        };
+                        let illustration_tex = if lab {
+                            None
+                        } else if courant {
+                            self.art.choix.as_ref().map(|(_, t)| t.clone())
+                        } else {
+                            style_console
+                                .as_ref()
+                                .filter(|h| !h.illustration.is_empty())
+                                .and_then(|h| {
+                                    let chemin_img =
+                                        illustrations::dossier().join(&h.illustration);
+                                    if let Some(t) = self.art.miniatures.get(&chemin_img) {
+                                        return Some(t.clone());
+                                    }
+                                    if let Some(t) = illustrations::texture(ui.ctx(), &chemin_img, 256) {
+                                        self.art.miniatures.insert(chemin_img, t.clone());
+                                        Some(t)
+                                    } else {
+                                        if let Some(st) = self.espace.styles.get_mut(p) {
+                                            st.illustration.clear();
+                                        }
+                                        None
+                                    }
+                                })
+                        };
+                        if let Some(tex) = illustration_tex {
+                            let dim = tex.size_vec2();
+                            let dest = Rect::from_center_size(
+                                image.center(),
+                                dim * (image.size() / dim).min_elem(),
+                            );
                             ui.painter().image(
-                                self.art.choix.as_ref().unwrap().1.id(),
-                                image,
+                                tex.id(),
+                                dest,
                                 Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
                                 Color32::WHITE,
                             );
                         } else {
-                            vignette(
-                                ui,
-                                image,
-                                if courant { self.shell_color } else { palette },
-                                lab,
-                            );
+                            let coque_affichee = if courant {
+                                self.shell_color
+                            } else {
+                                style_console
+                                    .as_ref()
+                                    .and_then(|h| {
+                                        ShellColor::TOUTES
+                                            .into_iter()
+                                            .find(|c| c.nom() == h.modele)
+                                    })
+                                    .unwrap_or(palette)
+                            };
+                            vignette(ui, image, coque_affichee, lab, style_console.as_ref());
                         }
                         ui.painter().text(
                             r.center() + vec2(0., 34.),
@@ -985,6 +1061,11 @@ impl TamagotchiApp {
     }
     fn retenir_style(&mut self) {
         self.fond.modele = self.shell_color.nom().into();
+        if !self.load_path_input.is_empty() {
+            self.espace
+                .styles
+                .insert(PathBuf::from(&self.load_path_input), self.fond.clone());
+        }
         if let Some(dir) = self.dossier_du_papier() {
             self.fond.ecrire(&dir);
             self.retenir_la_partie();
@@ -1057,6 +1138,7 @@ impl TamagotchiApp {
                                 Rect::from_center_size(r.center() - vec2(0., 12.), vec2(61., 63.)),
                                 coque,
                                 self.machine.periph.display.my_lab,
+                                None,
                             );
                             ui.painter().text(
                                 r.center() + vec2(0., 30.),
