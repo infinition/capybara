@@ -1,7 +1,98 @@
 use super::{bureau::*, *};
 use crate::emulator::{compagnon, etat::Instantane, reprises, sauvegarde};
-use egui::{vec2, RichText, Ui};
+use chrono::{Datelike, Local, NaiveDate};
+use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+fn jours_dans_mois(annee: i32, mois: u32) -> u32 {
+    let (an_suiv, m_suiv) = if mois == 12 {
+        (annee + 1, 1)
+    } else {
+        (annee, mois + 1)
+    };
+    let debut = NaiveDate::from_ymd_opt(annee, mois, 1).unwrap_or(NaiveDate::MIN);
+    let fin = NaiveDate::from_ymd_opt(an_suiv, m_suiv, 1).unwrap_or(debut);
+    (fin - debut).num_days().max(28) as u32
+}
+
+fn titre_mois(lang: Language, annee: i32, mois: u32) -> String {
+    let idx = mois.saturating_sub(1).min(11) as usize;
+    match lang {
+        Language::Fr => {
+            const MOIS_FR: [&str; 12] = [
+                "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
+                "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
+            ];
+            format!("{} {annee}", MOIS_FR[idx])
+        }
+        Language::En => {
+            const MOIS_EN: [&str; 12] = [
+                "January", "February", "March", "April", "May", "June",
+                "July", "August", "September", "October", "November", "December",
+            ];
+            format!("{} {annee}", MOIS_EN[idx])
+        }
+        Language::Zh => format!("{annee}年{mois}月"),
+    }
+}
+
+fn entetes_semaine(lang: Language) -> [&'static str; 7] {
+    match lang {
+        Language::Fr => ["L", "M", "M", "J", "V", "S", "D"],
+        Language::En => ["M", "T", "W", "T", "F", "S", "S"],
+        Language::Zh => ["一", "二", "三", "四", "五", "六", "日"],
+    }
+}
+
+fn bouton_calendrier(ui: &mut Ui, actif: bool, bulle: &str) -> bool {
+    let (rect, rep) = ui.allocate_exact_size(vec2(28., 24.), Sense::click());
+    let survol = rep.hovered();
+    let fond = if actif {
+        Color32::from_rgb(92, 74, 152)
+    } else if survol {
+        Color32::from_rgb(66, 60, 102)
+    } else {
+        Color32::from_rgb(44, 42, 68)
+    };
+    let bord = if actif {
+        Stroke::new(1.2_f32, Color32::from_rgb(174, 148, 255))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_rgb(64, 62, 92))
+    };
+    let encre = if actif {
+        Color32::from_rgb(245, 242, 255)
+    } else {
+        Color32::from_rgb(218, 216, 240)
+    };
+
+    let p = ui.painter();
+    p.rect_filled(rect, 7., fond);
+    p.rect_stroke(rect, 7., bord, StrokeKind::Inside);
+
+    // Icone calendrier vectorielle
+    let c = rect.center();
+    let cadre = Rect::from_center_size(pos2(c.x, c.y + 1.), vec2(12., 10.));
+    let s = Stroke::new(1.4_f32, encre);
+    p.rect_stroke(cadre, 2., s, StrokeKind::Middle);
+    p.line_segment(
+        [pos2(cadre.left(), cadre.top() + 3.2), pos2(cadre.right(), cadre.top() + 3.2)],
+        Stroke::new(1.2_f32, encre),
+    );
+    p.line_segment(
+        [pos2(c.x - 3., cadre.top() - 2.2), pos2(c.x - 3., cadre.top() + 1.)],
+        s,
+    );
+    p.line_segment(
+        [pos2(c.x + 3., cadre.top() - 2.2), pos2(c.x + 3., cadre.top() + 1.)],
+        s,
+    );
+    p.circle_filled(pos2(c.x - 2.5, cadre.bottom() - 2.8), 1.0, encre);
+    p.circle_filled(pos2(c.x + 0.5, cadre.bottom() - 2.8), 1.0, encre);
+    p.circle_filled(pos2(c.x + 3.5, cadre.bottom() - 2.8), 1.0, encre);
+
+    rep.on_hover_text(bulle).clicked()
+}
 pub(super) const ETATS: [&str; 6] = [
     "save.unset",
     "save.alive",
@@ -293,6 +384,9 @@ impl TamagotchiApp {
             if let Some(nom) = a_ouvrir {
                 self.ouvrir_emplacement(nom);
                 self.espace.confirmation = None;
+                self.espace.filtre_jour = None;
+                self.espace.calendrier_ouvert = false;
+                self.espace.calendrier_mois = None;
             }
             if !self.emplacement_choisi.is_empty() {
                 let nom_actif = self.emplacement_choisi.clone();
@@ -395,7 +489,247 @@ impl TamagotchiApp {
             carte(ui, |ui| info(ui, self.i18n.t("save.none")));
             return;
         }
-        ui.checkbox(&mut self.espace.images, self.i18n.t("save.previewonly"));
+        let mut comptes_jours: BTreeMap<NaiveDate, usize> = BTreeMap::new();
+        for pt in self.reprises.points() {
+            *comptes_jours.entry(pt.quand.date_naive()).or_insert(0) += 1;
+        }
+        let jours_disponibles: Vec<NaiveDate> = comptes_jours.keys().copied().collect();
+        if let Some(j) = self.espace.filtre_jour {
+            if !comptes_jours.contains_key(&j) {
+                self.espace.filtre_jour = None;
+            }
+        }
+
+        let fmt_jour = self.i18n.t("save.day_fmt");
+        let filtre_jour_actif = self.espace.filtre_jour.is_some();
+        let bulle_cal = self.i18n.t(if filtre_jour_actif {
+            "save.cal_clear"
+        } else {
+            "save.cal_open"
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if bouton_calendrier(
+                ui,
+                filtre_jour_actif || self.espace.calendrier_ouvert,
+                &bulle_cal,
+            ) {
+                if filtre_jour_actif {
+                    self.espace.filtre_jour = None;
+                    self.espace.calendrier_ouvert = false;
+                } else {
+                    self.espace.calendrier_ouvert = !self.espace.calendrier_ouvert;
+                    if self.espace.calendrier_ouvert && self.espace.calendrier_mois.is_none() {
+                        let ref_date = jours_disponibles
+                            .last()
+                            .copied()
+                            .unwrap_or_else(|| Local::now().date_naive());
+                        self.espace.calendrier_mois = Some((ref_date.year(), ref_date.month()));
+                    }
+                }
+            }
+
+            if let Some(jour) = self.espace.filtre_jour {
+                let pos = jours_disponibles.iter().position(|d| *d == jour);
+                let peut_prec = pos.is_some_and(|p| p > 0);
+                let peut_suiv = pos.is_some_and(|p| p + 1 < jours_disponibles.len());
+                if ui
+                    .add_enabled(peut_prec, egui::Button::new("◀"))
+                    .on_hover_text(self.i18n.t("save.cal_prev_day"))
+                    .clicked()
+                {
+                    if let Some(p) = pos.filter(|&p| p > 0) {
+                        let d = jours_disponibles[p - 1];
+                        self.espace.filtre_jour = Some(d);
+                        self.espace.calendrier_mois = Some((d.year(), d.month()));
+                    }
+                }
+                let nb = comptes_jours.get(&jour).copied().unwrap_or(0);
+                let lib_jour = format!("{} ({nb})", jour.format(&fmt_jour));
+                if ui
+                    .selectable_label(self.espace.calendrier_ouvert, lib_jour)
+                    .on_hover_text(self.i18n.t("save.cal_pick_other"))
+                    .clicked()
+                {
+                    self.espace.calendrier_ouvert = !self.espace.calendrier_ouvert;
+                    self.espace.calendrier_mois = Some((jour.year(), jour.month()));
+                }
+                if ui
+                    .add_enabled(peut_suiv, egui::Button::new("▶"))
+                    .on_hover_text(self.i18n.t("save.cal_next_day"))
+                    .clicked()
+                {
+                    if let Some(p) = pos.filter(|&p| p + 1 < jours_disponibles.len()) {
+                        let d = jours_disponibles[p + 1];
+                        self.espace.filtre_jour = Some(d);
+                        self.espace.calendrier_mois = Some((d.year(), d.month()));
+                    }
+                }
+            }
+
+            ui.checkbox(&mut self.espace.images, self.i18n.t("save.previewonly"));
+            ui.checkbox(
+                &mut self.espace.filtre_proteges,
+                self.i18n.t("save.protected_only"),
+            );
+        });
+
+        if self.espace.calendrier_ouvert {
+            let aujourd_hui = Local::now().date_naive();
+            let (annee, mois) = self.espace.calendrier_mois.unwrap_or_else(|| {
+                let d = self
+                    .espace
+                    .filtre_jour
+                    .or_else(|| jours_disponibles.last().copied())
+                    .unwrap_or(aujourd_hui);
+                (d.year(), d.month())
+            });
+            carte(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("◀").clicked() {
+                        let (a, m) = if mois == 1 { (annee - 1, 12) } else { (annee, mois - 1) };
+                        self.espace.calendrier_mois = Some((a, m));
+                    }
+                    ui.label(
+                        RichText::new(titre_mois(self.i18n.language(), annee, mois))
+                            .strong()
+                            .size(13.5),
+                    );
+                    if ui.button("▶").clicked() {
+                        let (a, m) = if mois == 12 { (annee + 1, 1) } else { (annee, mois + 1) };
+                        self.espace.calendrier_mois = Some((a, m));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.espace.filtre_jour.is_some()
+                            && ui.button(self.i18n.t("save.cal_all")).clicked()
+                        {
+                            self.espace.filtre_jour = None;
+                            self.espace.calendrier_ouvert = false;
+                        } else if comptes_jours.contains_key(&aujourd_hui)
+                            && ui.button(self.i18n.t("save.cal_today")).clicked()
+                        {
+                            self.espace.filtre_jour = Some(aujourd_hui);
+                            self.espace.calendrier_mois =
+                                Some((aujourd_hui.year(), aujourd_hui.month()));
+                            self.espace.calendrier_ouvert = false;
+                        }
+                    });
+                });
+                ui.add_space(4.);
+                let entetes = entetes_semaine(self.i18n.language());
+                let nb_jours = jours_dans_mois(annee, mois);
+                let decalage = NaiveDate::from_ymd_opt(annee, mois, 1)
+                    .map(|d| d.weekday().num_days_from_monday() as usize)
+                    .unwrap_or(0);
+
+                egui::Grid::new("historique_calendrier")
+                    .spacing(vec2(4., 4.))
+                    .show(ui, |ui| {
+                        for h in entetes {
+                            let (r, _) = ui.allocate_exact_size(vec2(28., 18.), Sense::hover());
+                            ui.painter().text(
+                                r.center(),
+                                Align2::CENTER_CENTER,
+                                h,
+                                FontId::proportional(11.),
+                                GRIS,
+                            );
+                        }
+                        ui.end_row();
+
+                        let total_cases = ((decalage + nb_jours as usize + 6) / 7) * 7;
+                        for idx in 0..total_cases {
+                            if idx < decalage || idx >= decalage + nb_jours as usize {
+                                ui.allocate_exact_size(vec2(28., 26.), Sense::hover());
+                            } else {
+                                let jour_num = (idx - decalage + 1) as u32;
+                                let date = NaiveDate::from_ymd_opt(annee, mois, jour_num)
+                                    .unwrap_or(aujourd_hui);
+                                let nb = comptes_jours.get(&date).copied().unwrap_or(0);
+                                let actif = self.espace.filtre_jour == Some(date);
+                                let dispo = nb > 0;
+                                let est_aujourdhui = date == aujourd_hui;
+
+                                let (rect, rep) = ui.allocate_exact_size(
+                                    vec2(28., 26.),
+                                    if dispo { Sense::click() } else { Sense::hover() },
+                                );
+                                let fond = if actif {
+                                    Color32::from_rgb(104, 82, 174)
+                                } else if dispo && rep.hovered() {
+                                    Color32::from_rgb(72, 64, 114)
+                                } else if dispo {
+                                    Color32::from_rgb(46, 44, 74)
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let p = ui.painter();
+                                if fond != Color32::TRANSPARENT {
+                                    p.rect_filled(rect, 6., fond);
+                                }
+                                if actif {
+                                    p.rect_stroke(
+                                        rect,
+                                        6.,
+                                        Stroke::new(1.3_f32, VIOLET),
+                                        StrokeKind::Inside,
+                                    );
+                                } else if est_aujourdhui {
+                                    p.rect_stroke(
+                                        rect,
+                                        6.,
+                                        Stroke::new(1.0_f32, Color32::from_rgb(122, 236, 201)),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                let couleur_texte = if actif {
+                                    Color32::WHITE
+                                } else if dispo {
+                                    ENCRE
+                                } else {
+                                    Color32::from_rgb(96, 94, 122)
+                                };
+                                p.text(
+                                    pos2(rect.center().x, rect.center().y - if dispo { 2. } else { 0. }),
+                                    Align2::CENTER_CENTER,
+                                    jour_num.to_string(),
+                                    FontId::proportional(11.5),
+                                    couleur_texte,
+                                );
+                                if dispo {
+                                    p.circle_filled(
+                                        pos2(rect.center().x, rect.bottom() - 4.),
+                                        1.8,
+                                        if actif {
+                                            Color32::WHITE
+                                        } else {
+                                            Color32::from_rgb(122, 236, 201)
+                                        },
+                                    );
+                                    let bulle = self.i18n.t_args(
+                                        "save.cal_day_count",
+                                        &[
+                                            ("date", &date.format(&fmt_jour).to_string()),
+                                            ("n", &nb.to_string()),
+                                        ],
+                                    );
+                                    if rep.on_hover_text(bulle).clicked() {
+                                        if actif {
+                                            self.espace.filtre_jour = None;
+                                        } else {
+                                            self.espace.filtre_jour = Some(date);
+                                        }
+                                        self.espace.calendrier_ouvert = false;
+                                    }
+                                }
+                            }
+                            if (idx + 1) % 7 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+            });
+        }
         let mut action = None;
         let mut survol = None;
         let mut ordre = (0..self.reprises.points().len()).rev().collect::<Vec<_>>();
@@ -407,16 +741,25 @@ impl TamagotchiApp {
         let mut presents = 0;
         let mut candidat = false;
         for i in ordre {
-            let (date, fichier, protege, pt_scene, pt_prec) = {
+            let (date, jour_pt, fichier, protege, pt_scene, pt_prec) = {
                 let point = &self.reprises.points()[i];
                 (
                     point.quand.format(&self.i18n.t("save.date")).to_string(),
+                    point.quand.date_naive(),
                     point.fichier.clone(),
                     point.protege,
                     point.scene,
                     point.precedente,
                 )
             };
+            if let Some(jour_filtre) = self.espace.filtre_jour {
+                if jour_pt != jour_filtre {
+                    continue;
+                }
+            }
+            if self.espace.filtre_proteges && !protege {
+                continue;
+            }
             let Some(path) = self.reprises.chemin_du_point(i) else {
                 continue;
             };
@@ -632,14 +975,25 @@ impl TamagotchiApp {
             ui.ctx().request_repaint();
         }
         if presents == 0 {
-            info(
-                ui,
-                self.i18n.t(if self.espace.images {
-                    "save.nopreview"
-                } else {
-                    "save.norecovery"
-                }),
-            );
+            ui.horizontal_wrapped(|ui| {
+                info(
+                    ui,
+                    self.i18n.t(if self.espace.filtre_jour.is_some() || self.espace.filtre_proteges {
+                        "save.cal_empty"
+                    } else if self.espace.images {
+                        "save.nopreview"
+                    } else {
+                        "save.norecovery"
+                    }),
+                );
+                if (self.espace.filtre_jour.is_some() || self.espace.filtre_proteges)
+                    && ui.button(self.i18n.t("save.cal_all")).clicked()
+                {
+                    self.espace.filtre_jour = None;
+                    self.espace.filtre_proteges = false;
+                    self.espace.calendrier_ouvert = false;
+                }
+            });
         }
         info(ui, self.i18n.t("save.pin"));
         match action {

@@ -4,7 +4,8 @@
 //! les dernieres secondes et meurt avec la session. Ce journal la est fait pour
 //! le joueur. Il prend un point par minute, l'ecrit sur le disque a cote des
 //! sauvegardes, et l'elague avec l'age : toutes les minutes sur le dernier quart
-//! d'heure, toutes les cinq minutes sur l'heure, toutes les demi heures au dela.
+//! d'heure, toutes les cinq minutes sur l'heure, toutes les demi heures sur
+//! douze heures, puis un point par jour sur trente jours.
 //! Les points protégés restent hors de la rotation des sauvegardes.
 //!
 //! Le dossier est celui de l'emplacement de sauvegarde : les points suivent la
@@ -14,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Local};
+use chrono::{Datelike, DateTime, Duration, Local};
 
 use crate::emulator::etat::Instantane;
 use crate::emulator::Machine;
@@ -109,9 +110,9 @@ pub struct Journal {
 /// Ecart entre deux prises.
 const CADENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Au dela de cet age, un point est efface.
+/// Au dela de cet age, un point automatique est efface.
 fn age_maximal() -> Duration {
-    Duration::hours(12)
+    Duration::days(30)
 }
 
 /// Case d'un point, selon son age : de deux points de la meme case, seul le
@@ -119,21 +120,22 @@ fn age_maximal() -> Duration {
 ///
 /// Le passe proche vaut d'etre fin, le passe lointain non : rien n'est
 /// regroupe sur le dernier quart d'heure, puis les points tombent dans des
-/// cases de cinq minutes jusqu'a l'heure, de trente minutes au dela. Les cases
-/// sont calees sur l'horloge et non sur les points : un point qui est le plus
-/// ancien de sa case le reste, et chaque elagage garde ce que le precedent
-/// avait garde. Les cases de trente minutes rassemblent chacune six cases de
-/// cinq : le point garde au passage de l'heure etait deja le premier de la
-/// sienne.
+/// cases de cinq minutes jusqu'a l'heure, de trente minutes jusqu'a douze
+/// heures, et d'une journee calendaire locale au dela jusqu'a trente jours.
 fn case(quand: DateTime<Local>, age: Duration) -> Option<(i64, i64)> {
-    let largeur = if age < Duration::minutes(15) {
+    if age < Duration::minutes(15) {
         return None;
-    } else if age < Duration::hours(1) {
-        5 * 60
-    } else {
-        30 * 60
-    };
-    Some((largeur, quand.timestamp().div_euclid(largeur)))
+    }
+    if age < Duration::hours(1) {
+        let largeur = 5 * 60;
+        return Some((largeur, quand.timestamp().div_euclid(largeur)));
+    }
+    if age < Duration::hours(12) {
+        let largeur = 30 * 60;
+        return Some((largeur, quand.timestamp().div_euclid(largeur)));
+    }
+    let jour = quand.date_naive().num_days_from_ce() as i64;
+    Some((24 * 3600, jour))
 }
 
 /// Ecart minimal entre deux points gardes du dernier quart d'heure. Une prise
@@ -529,18 +531,47 @@ mod tests {
     }
 
     #[test]
-    fn un_point_de_plus_de_douze_heures_est_efface() {
-        let (maintenant, points) = journal_apres(14 * 60);
-        let plus_vieux = maintenant.signed_duration_since(points[0]);
+    fn au_dela_de_douze_heures_un_point_par_jour_est_garde_puis_efface_apres_trente_jours() {
+        let maintenant = Local.with_ymd_and_hms(2026, 4, 15, 18, 0, 0).unwrap();
+        let mut points = Vec::new();
+        // 35 jours avec 3 points par jour.
+        for jour in (1..=35).rev() {
+            for heure in [9, 14, 20] {
+                let t = maintenant - Duration::days(jour) + Duration::hours(heure - 18);
+                points.push(point(t));
+            }
+        }
+        points.sort_by_key(|p| p.quand);
+        let garder = a_garder(&points, maintenant);
+        let restants: Vec<DateTime<Local>> = points
+            .into_iter()
+            .zip(garder)
+            .filter(|(_, g)| *g)
+            .map(|(p, _)| p.quand)
+            .collect();
+
+        // Aucun point de plus de 30 jours ne survit.
+        for q in &restants {
+            assert!(
+                maintenant.signed_duration_since(*q) <= age_maximal(),
+                "point trop ancien garde : {q}"
+            );
+        }
+        // Entre 1 et 29 jours, on garde exactement un point par jour calendaire.
+        let mut jours_uniques = std::collections::HashSet::new();
+        for q in &restants {
+            if maintenant.signed_duration_since(*q) >= Duration::hours(12) {
+                assert!(
+                    jours_uniques.insert(q.date_naive()),
+                    "doublon journalier pour {}",
+                    q.date_naive()
+                );
+            }
+        }
         assert!(
-            plus_vieux <= age_maximal(),
-            "{} min",
-            plus_vieux.num_minutes()
-        );
-        assert!(
-            plus_vieux > age_maximal() - Duration::minutes(31),
-            "{} min",
-            plus_vieux.num_minutes()
+            jours_uniques.len() >= 28 && jours_uniques.len() <= 30,
+            "attendu ~29 jours retenus, obtenu {}",
+            jours_uniques.len()
         );
     }
 }
@@ -633,7 +664,7 @@ mod tests_protection {
         assert!(ecrire_nouveau(&m.instantane(), &path).is_err());
         j.surveiller("EVENT_DEAD", &table);
         assert!(j.points[0].protege && !j.points[1].protege);
-        j.points[0].quand = Local::now() - Duration::hours(24);
+        j.points[0].quand = Local::now() - Duration::days(40);
         j.elaguer(&dir);
         j.ecrire_index(&dir);
         j.fermer();

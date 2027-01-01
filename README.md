@@ -81,7 +81,7 @@ Game mode drops the window frame and leaves the console floating on the desktop,
 
 **My Saves & Recovery points.** Each save slot shows the live character portrait decoded from your dump, its name, planet level, hunger/happiness gauges, age and health status. You can create, duplicate, rename or delete slots.
 
-Recovery points (`.tamastate`) freeze the entire machine (core, RAM, flash and peripherals) every minute for twelve hours, with screen previews and character thumbnails. They can be protected against rotation, exported or imported, and resume immediately without pausing by default (configurable in **Settings**).
+Recovery points (`.tamastate`) freeze the entire machine (core, RAM, flash and peripherals): fine-grained history for 12 hours plus one daily snapshot for 30 days, with screen previews, character thumbnails, a calendar day filter (with previous/next day navigation) and a Protected filter. They can be protected against rotation, exported or imported, and resume immediately without pausing by default (configurable in **Settings**).
 
 <div align="center">
 <img src="assets/screenshots/saves.png" alt="My Saves with character thumbnails, stats and recovery points" width="880">
@@ -247,7 +247,7 @@ Le mode jeu retire le cadre de la fenêtre et laisse la console flotter sur le b
 
 **Mes parties et points de reprise.** Chaque emplacement affiche la miniature du Tama décodée depuis votre dump, son nom, le niveau de planète, ses jauges, son âge et son état de santé. Création, duplication, renommage et suppression sont intégrés.
 
-Les points de reprise (`.tamastate`) figent toute la machine chaque minute pendant douze heures avec aperçu d'écran et miniature. Ils peuvent être protégés, exportés ou importés, et reprennent sans pause par défaut (réglable dans **Réglages**).
+Les points de reprise (`.tamastate`) figent toute la machine : historique fin pendant 12 heures puis un point automatique par jour pendant 30 jours, avec aperçu d'écran, miniature, filtre calendrier (jour précédent/suivant) et filtre Protégés. Ils peuvent être protégés, exportés ou importés, et reprennent sans pause par défaut (réglable dans **Réglages**).
 
 <div align="center">
 <img src="assets/screenshots/saves.png" alt="Mes parties avec miniatures de Tamas, jauges et points de reprise" width="880">
@@ -365,7 +365,7 @@ Capybara 不附带任何固件、密钥或第三方图像音频素材，您需�
 ### 主要功能
 
 - **悬浮游玩与固定图标右键菜单**：桌面无边框悬浮窗口，右键菜单顶部带有固定图标栏（主页、暂停/继续、缩放 `-`/`+`、仅画面、声音、置顶、最小化、关闭），无需滚屏即可直达常用操作。
-- **我的存档与 12 小时恢复点**：存档列表与 `.tamastate` 恢复点均显示角色缩略图、名称、等级与状态，支持复制、重命名与受保护恢复点。
+- **我的存档与 30 天恢复点历史**：存档列表与 `.tamastate` 恢复点均显示角色缩略图、名称、等级与状态；保留 12 小时精细记录外加 30 天每日自动快照，内置日历按天筛选（前一天/后一天）与受保护筛选。
 - **工坊与外观定制**：默认配备带动画按键与旋钮的插画外观（Paradise 插画由 `@katubug` 绘制，并配有 My Lab 专属插画外观），支持导入自定义 PNG 面板、下载精确尺寸 PNG 模板，以及调节 **面板不透明度** 与 **高光透明盖板** 反光效果；经典矢量外观依然保留。
 - **扩展与玩法（Bonus & Play）**：所有修改前自动创建受保护恢复点。涵盖 Gotchi Points（含 My Lab）、一键照料、触发进化、星球等级、物种/眼睛/配色实时编辑器、场地居民互换（Swap）与复活、道具背包与本地固件自动扫描的 **ARC2 实验室道具**（40 个独立槽位，内置 PNG 替换与名称/价格自定义工坊）、带 ROM 图标和进度条的 22 项任务、**实验室图鉴 / 显微镜贴纸（Lab Stickers）** 一键解锁、一键同步电脑时间，以及 `.ghost` 访客导入导出。
 - **本地互动 / 繁殖（Playdate & Breed）与 UART 串口**：内置内存虚拟连线，一键连接另一个本地 Paradise 存档或临时就绪访客副本进行约会互动、繁殖与送礼；同时保留 460800 波特 UART1 主机桥接（macOS/Linux 虚拟 PTY、Windows 虚拟 COM 串口对）与多机模式。

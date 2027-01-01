@@ -113,6 +113,10 @@ pub(super) struct Espace {
     pub confirmation: Option<(String, bool)>,
     pub secours: bool,
     pub images: bool,
+    pub filtre_proteges: bool,
+    pub filtre_jour: Option<chrono::NaiveDate>,
+    pub calendrier_ouvert: bool,
+    pub calendrier_mois: Option<(i32, u32)>,
     pub volet: usize,
 
     pub liste: Vec<PathBuf>,
