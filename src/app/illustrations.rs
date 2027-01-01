@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Nombre de frames pre-calculees pour la rotation fluide de la molette PNG.
-const FRAMES_MOLETTE: usize = 12;
+const FRAMES_MOLETTE: usize = 72;
 
 /// Coque illustree embarquee par defaut (aucun pixel de faceplate Bandai).
 pub(crate) struct CoqueIntegree {
@@ -216,7 +216,10 @@ fn construire_illustration(ctx: &Context, cle: &str, rgba: RgbaImage) -> Illustr
             let (ref im, rect) = d.boutons[i];
             (vers_texture(ctx, format!("btn{i}:{cle}"), im), rect)
         });
-        let molette = d.molette.map(|(frames, rect)| {
+        // Les vignettes du sélecteur restent statiques. Seule la coque active
+        // a besoin de calculer et de charger les phases de sa molette.
+        let molette = d.molette.map(|(sprite, rect)| {
+            let frames = animer_molette(&sprite);
             let texs = frames
                 .iter()
                 .enumerate()
@@ -369,7 +372,7 @@ struct DecoupeBrute {
     lcd_rect: Rect,
     apercu: RgbaImage,
     boutons: [(RgbaImage, Rect); 3],
-    molette: Option<(Vec<RgbaImage>, Rect)>,
+    molette: Option<(RgbaImage, Rect)>,
     couleur_titre: Color32,
 }
 
@@ -561,163 +564,110 @@ fn smoothstep(t: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Genere `FRAMES_MOLETTE` images fluides de la molette en faisant defiler
-/// uniquement les stries interieures dans la silhouette et le contour d'origine,
-/// avec fondu progressif et adoucissement en haut et en bas pour eviter tout
-/// artefact sur les bords courbes.
+/// À chaque cran le dessin revient exactement au sprite de départ. Le moyeu
+/// et l'alpha sont fixes, les cannelures suivent la surface d'un cylindre.
 fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
-    let w = sprite.width() as usize;
-    let h = sprite.height() as usize;
-    let pas = pas_stries_molette(sprite);
-
-    let mut x_gauche = vec![w; h];
-    let mut x_droite = vec![0usize; h];
-    let mut y_haut = h;
-    let mut y_bas = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            if sprite.get_pixel(x as u32, y as u32)[3] > 20 {
-                if x < x_gauche[y] {
-                    x_gauche[y] = x;
-                }
-                if x > x_droite[y] {
-                    x_droite[y] = x;
-                }
-                if y < y_haut {
-                    y_haut = y;
-                }
-                if y > y_bas {
-                    y_bas = y;
-                }
-            }
-        }
+    let (w, h) = sprite.dimensions();
+    if h < 28 || w < 8 {
+        return vec![sprite.clone()];
     }
-    if y_bas <= y_haut + 24 {
-        return vec![sprite.clone(); FRAMES_MOLETTE];
-    }
-
-    let hauteur_utile = (y_bas - y_haut) as f32;
-    let y_milieu = (y_haut + y_bas) as f32 * 0.5;
-    // On echantillonne une strie centrale propre avec fondu croise aux bords
-    // de periode pour une boucle rigoureusement sans couture.
-    let bande_haut = (y_milieu - pas * 0.5).clamp(y_haut as f32 + 12.0, y_bas as f32 - pas - 12.0);
-    let marge_x = ((w as f32 * 0.085).round() as usize).clamp(5, 12);
-    let fondu_x = 7.0f32;
-    let marge_y = ((hauteur_utile * 0.075).round() as usize).clamp(10, 20);
-    let fondu_y = (hauteur_utile * 0.17).max(16.0);
-
-    let mut frames = Vec::with_capacity(FRAMES_MOLETTE);
-
-    let echantillon = |fx: f32, fy: f32| -> [f32; 4] {
-        let x0 = (fx.floor() as isize).clamp(0, w as isize - 1) as u32;
-        let x1 = (x0 + 1).min(w as u32 - 1);
-        let y0 = (fy.floor() as isize).clamp(0, h as isize - 1) as u32;
-        let y1 = (y0 + 1).min(h as u32 - 1);
-        let tx = (fx - fx.floor()).clamp(0.0, 1.0);
-        let ty = (fy - fy.floor()).clamp(0.0, 1.0);
-        let p00 = sprite.get_pixel(x0, y0).0;
-        let p10 = sprite.get_pixel(x1, y0).0;
-        let p01 = sprite.get_pixel(x0, y1).0;
-        let p11 = sprite.get_pixel(x1, y1).0;
-        let mut out = [0.0f32; 4];
-        for c in 0..4 {
-            let top = p00[c] as f32 * (1.0 - tx) + p10[c] as f32 * tx;
-            let bot = p01[c] as f32 * (1.0 - tx) + p11[c] as f32 * tx;
-            out[c] = top * (1.0 - ty) + bot * ty;
-        }
-        out
+    let (sx, sy) = (w as f32 / 124., h as f32 / 255.);
+    // Gabarit des sept illustrations, avec mesure du pas pour les imports.
+    let pas = if (w, h) == (124, 255) {
+        42.8
+    } else {
+        pas_stries_molette(sprite)
     };
-
-    // Echantillon periodique sans couture : fond progressivement le haut et le bas
-    // de la periode avec la strie voisine.
-    let echantillon_periodique = |u: f32, phase_y: f32| -> [f32; 4] {
-        let r = phase_y.rem_euclid(pas);
-        let sy_a = bande_haut + r;
-        let sy_a_idx = (sy_a.round() as usize).clamp(y_haut + 1, y_bas.saturating_sub(1));
-        let sx_a = x_gauche[sy_a_idx] as f32
-            + u * (x_droite[sy_a_idx].saturating_sub(x_gauche[sy_a_idx])) as f32;
-        let a = echantillon(sx_a, sy_a);
-
-        // Si une seconde periode existe au-dessus/en-dessous, fondu croise doux
-        // sur les 22 % proches de la jonction de boucle.
-        let marge_boucle = pas * 0.22;
-        if r < marge_boucle && bande_haut + r + pas < y_bas as f32 - 10.0 {
-            let sy_b = bande_haut + r + pas;
-            let sy_b_idx = (sy_b.round() as usize).clamp(y_haut + 1, y_bas.saturating_sub(1));
-            let sx_b = x_gauche[sy_b_idx] as f32
-                + u * (x_droite[sy_b_idx].saturating_sub(x_gauche[sy_b_idx])) as f32;
-            let b = echantillon(sx_b, sy_b);
-            let k = smoothstep(r / marge_boucle);
-            let mut out = [0.0f32; 4];
-            for c in 0..4 {
-                out[c] = b[c] * (1.0 - k) + a[c] * k;
-            }
-            out
-        } else {
-            a
-        }
+    let rayon = 177. * sy;
+    let centre = 129. * sy;
+    let arc = |y: f32| ((y - centre) / rayon).asin() * rayon / pas;
+    let hauteur = |t: f32| centre + rayon * (t * pas / rayon).sin();
+    let bord = |y: f32| {
+        let v = y / sy - 129.;
+        sx * (34.3 + 0.045 * v - 0.00054 * v * v)
     };
-
-    for f in 0..FRAMES_MOLETTE {
-        let decalage = (f as f32 / FRAMES_MOLETTE as f32) * pas;
-        let mut img = sprite.clone();
-        for y in (y_haut + marge_y)..=(y_bas.saturating_sub(marge_y)) {
-            if x_droite[y] <= x_gauche[y] + marge_x * 2 + 2 {
+    let droite: Vec<_> = (0..h)
+        .map(|y| {
+            (0..w)
+                .rev()
+                .find(|&x| sprite.get_pixel(x, y)[3] >= 238)
+                .unwrap_or(0)
+        })
+        .collect();
+    // Une importation très grande ne doit pas multiplier sans limite la mémoire vidéo.
+    let nombre = FRAMES_MOLETTE.min((2_400_000 / (w * h) as usize).max(1));
+    let mut frames = Vec::with_capacity(nombre);
+    frames.push(sprite.clone());
+    for etape in 1..nombre {
+        let phase = etape as f32 / nombre as f32;
+        let transition = smoothstep(smoothstep(phase));
+        let mouvement = (std::f32::consts::PI * phase).sin();
+        let reflet = 84. + 9. * (std::f32::consts::TAU * phase).sin();
+        let mut frame = sprite.clone();
+        for y in 0..h {
+            let py = y as f32;
+            let v = py / sy;
+            let masque_y = smoothstep((v - 5.) / 10.) * smoothstep((249. - v) / 11.);
+            if masque_y <= 0. {
                 continue;
             }
-            let larg_y = (x_droite[y] - x_gauche[y]) as f32;
-            let dy_bord = (y - (y_haut + marge_y)).min(y_bas.saturating_sub(marge_y) - y) as f32;
-            let wy = smoothstep(dy_bord / fondu_y);
-
-            // Ombrage cylindrique et adoucissement doux vers les extremites haut/bas.
-            let t_cyl = (y - y_haut) as f32 / hauteur_utile;
-            let sin_cyl = (t_cyl * std::f32::consts::PI).sin();
-            let cyl = 0.80 + 0.20 * sin_cyl.powf(0.65);
-            // Petit flou vertical progressif pres des bords haut/bas de la roue.
-            let flou_r = (1.0 - wy) * 3.0;
-
-            let phase_y = y as f32 - bande_haut - decalage;
-
-            for x in (x_gauche[y] + marge_x)..=(x_droite[y].saturating_sub(marge_x)) {
-                let orig = sprite.get_pixel(x as u32, y as u32).0;
-                if orig[3] < 200 {
+            let gauche = bord(py);
+            let t = arc(py) - phase;
+            let (y0, y1) = (hauteur(t), hauteur(t + 1.));
+            // Chaque strie conserve ses irrégularités. Les deux échantillons
+            // avancent dans le même sens, même à la jonction de deux crans.
+            let m0 = (1. - transition) * smoothstep((y0 / sy - 5.) / 10.);
+            let m1 = transition * smoothstep((249. - y1 / sy) / 10.);
+            let poids = m1 / (m0 + m1).max(f32::EPSILON);
+            let ligne = |source: f32| {
+                let s = source.clamp(10. * sy, 244. * sy);
+                let r = s.floor() as u32;
+                let xmax = droite[r as usize]
+                    .min(droite[r as usize + 1])
+                    .saturating_sub(1);
+                (r, s - r as f32, bord(s) - gauche, xmax as f32)
+            };
+            let (a, b) = (ligne(y0), ligne(y1));
+            let lumiere = 255.
+                * mouvement
+                * (0.017 * (-((v - reflet) / 44.).powi(2)).exp() - 0.008 * (v - 129.).abs() / 120.);
+            for x in gauche.max(0.) as u32..=droite[y as usize] {
+                let pixel = frame.get_pixel_mut(x, y);
+                if pixel[3] == 0 {
                     continue;
                 }
-                let dx_bord = (x - (x_gauche[y] + marge_x))
-                    .min(x_droite[y].saturating_sub(marge_x) - x) as f32;
-                let wx = smoothstep(dx_bord / fondu_x);
-                let poids = wx * wy;
-                if poids <= 0.005 {
+                let u = (x as f32 - gauche) / sx;
+                let masque = masque_y * smoothstep((u - 1.) / 7.);
+                if masque == 0. {
                     continue;
                 }
-                let u = (x - x_gauche[y]) as f32 / larg_y;
-                let src = if flou_r > 0.35 {
-                    let s0 = echantillon_periodique(u, phase_y - flou_r);
-                    let s1 = echantillon_periodique(u, phase_y);
-                    let s2 = echantillon_periodique(u, phase_y + flou_r);
-                    [
-                        0.25 * s0[0] + 0.50 * s1[0] + 0.25 * s2[0],
-                        0.25 * s0[1] + 0.50 * s1[1] + 0.25 * s2[1],
-                        0.25 * s0[2] + 0.50 * s1[2] + 0.25 * s2[2],
-                        0.25 * s0[3] + 0.50 * s1[3] + 0.25 * s2[3],
-                    ]
-                } else {
-                    echantillon_periodique(u, phase_y)
+                let echantillon = |(r, fy, decalage, max): (u32, f32, f32, f32)| {
+                    let px = (x as f32 + decalage).clamp(0., max);
+                    let col = px as u32;
+                    let fx = px - col as f32;
+                    let haut = sprite.get_pixel(col, r);
+                    let bas = sprite.get_pixel(col, r + 1);
+                    let hd = sprite.get_pixel(col + 1, r);
+                    let bd = sprite.get_pixel(col + 1, r + 1);
+                    std::array::from_fn::<_, 3, _>(|c| {
+                        if haut[3].min(bas[3]).min(hd[3]).min(bd[3]) < 180 {
+                            return pixel[c] as f32;
+                        }
+                        let h = haut[c] as f32 * (1. - fx) + hd[c] as f32 * fx;
+                        let b = bas[c] as f32 * (1. - fx) + bd[c] as f32 * fx;
+                        h + (b - h) * fy
+                    })
                 };
-                if src[3] < 200.0 {
-                    continue;
-                }
-                let mut res = [0u8; 4];
+                let (p, q) = (echantillon(a), echantillon(b));
+                let eclat = lumiere + 3. * mouvement * (-((u - 9.) / 6.).powi(2)).exp();
                 for c in 0..3 {
-                    let v_src = (src[c] * cyl).clamp(0.0, 255.0);
-                    res[c] = (orig[c] as f32 * (1.0 - poids) + v_src * poids).clamp(0.0, 255.0)
-                        as u8;
+                    let couleur = p[c] + (q[c] - p[c]) * poids + eclat;
+                    let original = pixel[c] as f32;
+                    pixel[c] = (original + (couleur - original) * masque).round() as u8;
                 }
-                res[3] = orig[3];
-                img.put_pixel(x as u32, y as u32, Rgba(res));
             }
         }
-        frames.push(img);
+        frames.push(frame);
     }
     frames
 }
@@ -1236,7 +1186,6 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         extraire_sprite(rgba, &labels, boutons_c[2], 2),
     ];
     let (molette_base, molette_rect) = extraire_sprite(rgba, &labels, molette_c, 2);
-    let molette_frames = animer_molette(&molette_base);
 
     // 7. Compose un apercu statique propre (sans faceplate Bandai) pour les vignettes.
     let mut apercu = faceplate_img.clone();
@@ -1286,7 +1235,7 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         lcd_rect,
         apercu,
         boutons,
-        molette: Some((molette_frames, molette_rect)),
+        molette: Some((molette_base, molette_rect)),
         couleur_titre: Color32::from_rgb(titre_rgb[0], titre_rgb[1], titre_rgb[2]),
     })
 }
@@ -1523,8 +1472,14 @@ mod tests {
             if coque.my_lab {
                 assert!(d.molette.is_none(), "My Lab ne doit pas avoir de molette");
             } else {
-                let (ref frames, _) = d.molette.expect("Paradise doit avoir une molette");
+                let (ref sprite, _) = d.molette.expect("Paradise doit avoir une molette");
+                let frames = animer_molette(sprite);
                 assert_eq!(frames.len(), FRAMES_MOLETTE);
+                assert_eq!(frames[0].as_raw(), sprite.as_raw());
+                assert_ne!(frames[FRAMES_MOLETTE/2].as_raw(), sprite.as_raw());
+                for frame in &frames {
+                    assert!(frame.pixels().zip(sprite.pixels()).all(|(p,s)|p[3]==s[3]));
+                }
             }
             assert!(d.faceplate.is_some(), "{} doit avoir une faceplate separee", coque.id);
             let masque = d.faceplate_masque.expect("masque faceplate manquant");
@@ -1564,7 +1519,7 @@ mod tests {
             fill(&mut img, 192, y, 212, y, Rgba([v, 220, 95, 255]));
         }
         let d = decouper_coque(&img).expect("les 7 composantes doivent etre reconnues");
-        assert_eq!(d.molette.as_ref().unwrap().0.len(), FRAMES_MOLETTE);
+        assert_eq!(animer_molette(&d.molette.as_ref().unwrap().0).len(), FRAMES_MOLETTE);
         // La couleur rose Bandai de la faceplate a ete remplacee sur le calque faceplate.
         let face = &d.faceplate.as_ref().unwrap().0;
         let p = face.get_pixel(36, 52);
