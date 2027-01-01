@@ -128,25 +128,34 @@ impl SnSysRegisters {
     /// Sans elle, la console programme son reveil en `0x00002196` puis s'endort
     /// pour toujours, et le personnage ne vieillit plus.
     pub fn tick(&mut self, cycles: u32) {
+        self.ajouter_cycles(cycles as u64);
+    }
+
+    /// Avance la RTC et son comparateur sans exécuter le CPU pendant la veille.
+    pub fn avancer_horloge(&mut self, duree: core::time::Duration) {
+        let fraction = duree.subsec_nanos() as u64 * CYCLES_PAR_SECONDE / 1_000_000_000;
+        self.ajouter_cycles(duree.as_secs().min(u32::MAX as u64) * CYCLES_PAR_SECONDE + fraction);
+    }
+
+    fn ajouter_cycles(&mut self, cycles: u64) {
         // Keep compatibility with old states that never recorded ISO_CTRL;
         // once configured, its enable bit governs the counter.
         if self.regs.get(&Self::CONTROLE_RTC).is_some_and(|v| v & Self::RTC_ACTIF == 0) {
             return;
         }
         let avant = self.secondes;
-        self.reste += cycles as u64;
-        while self.reste >= CYCLES_PAR_SECONDE {
-            self.reste -= CYCLES_PAR_SECONDE;
-            self.secondes = self.secondes.wrapping_add(1);
-        }
-        if self.secondes == avant {
+        self.reste += cycles;
+        if self.reste < CYCLES_PAR_SECONDE {
             return;
         }
+        let secondes = self.reste / CYCLES_PAR_SECONDE;
+        self.reste %= CYCLES_PAR_SECONDE;
+        self.secondes = avant.wrapping_add(secondes as u32);
         // Le firmware pose `echeance - 1` dans le comparateur, en `0x0000218C`,
         // et teste `comparateur < compteur` en `0x00005CAC`. L'alarme ne sonne
         // donc qu'une fois le comparateur depasse, pas atteint.
         let echeance = self.regs.get(&Self::ALARME).copied().unwrap_or(0);
-        if echeance != 0 && avant <= echeance && self.secondes > echeance {
+        if echeance != 0 && avant <= echeance && avant as u64 + secondes > echeance as u64 {
             self.declencher_reveil();
         }
     }

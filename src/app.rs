@@ -180,6 +180,7 @@ enum ButDeLaSaisie {
 }
 
 pub struct TamagotchiApp {
+    veille: horloge::Veille,
     /// Ce que la fenetre montre.
     pub mode: Mode,
     /// Dernier mode applique a la fenetre, pour ne poser les commandes de
@@ -620,6 +621,7 @@ impl TamagotchiApp {
             perimee_jusqu: 0,
             notes: Vec::new(),
             vitesse: 1.0,
+            veille: Default::default(),
             ancre_allure: None,
             cycles_emules: 0,
             tray: None,
@@ -666,6 +668,8 @@ impl TamagotchiApp {
     /// Un emplacement inconnu est accepte : c'est une partie neuve, qui
     /// s'ecrira des que le jeu sauvegardera.
     fn ouvrir_emplacement(&mut self, nom: String) {
+        self.veille = Default::default();
+        self.ancre_allure = None;
         let Some(empreinte) = self.machine.empreinte.clone() else {
             return;
         };
@@ -860,6 +864,8 @@ impl TamagotchiApp {
     }
 
     fn load_firmware(&mut self, path: std::path::PathBuf) {
+        self.veille = Default::default();
+        self.ancre_allure = None;
         let nouveau_chemin = path.to_string_lossy().to_string();
         if self.load_path_input != nouveau_chemin {
             if let Err(e) = self.machine.ecrire_sauvegarde() {
@@ -1088,6 +1094,8 @@ impl TamagotchiApp {
 
     /// Revient a l'instantane precedent.
     fn reculer(&mut self) {
+        self.veille = Default::default();
+        self.ancre_allure = None;
         match self.historique.reculer() {
             Some(etat) => {
                 let cycles = etat.cycles;
@@ -1111,6 +1119,8 @@ impl TamagotchiApp {
     /// firmware sous les pieds. On le recharge quand ce n'est pas deja celui en
     /// place, sans quoi la machine repartirait sur une flash vide.
     fn restaurer_fichier(&mut self, chemin: &std::path::Path) -> String {
+        self.veille = Default::default();
+        self.ancre_allure = None;
         let etat = match crate::emulator::etat::Instantane::lire(chemin) {
             Ok(e) => e,
             Err(e) => return format!("{} {}", self.i18n.choisir("Lecture impossible :", "Lecture impossible :"), e),
@@ -2416,6 +2426,8 @@ impl TamagotchiApp {
 
     /// Restaure un point de reprise et remet les commandes au repos.
     fn revenir_au_point(&mut self, indice: usize) {
+        self.veille = Default::default();
+        self.ancre_allure = None;
         let Some(etat) = self.reprises.restaurer(indice) else {
             self.status_msg = Some(self.i18n.choisir("Point de reprise illisible.", "Unreadable recovery point.").to_string());
             return;
@@ -3745,7 +3757,14 @@ impl eframe::App for TamagotchiApp {
             // Les broches tenues sont relachees : sans cela un bouton reste
             // enfonce au moment ou le menu s'ouvre le resterait pour toujours.
             self.maintenus.clear();
-            self.appliquer_entrees();
+            // Seul le mode temps réel suit la montre pendant une suspension.
+        if let Some(duree) = self.veille.intervalle(
+            std::time::SystemTime::now(), self.machine.is_running && self.vitesse == 1.0,
+        ) {
+            self.machine.periph.snsys.avancer_horloge(duree);
+            self.ancre_allure = None;
+        }
+        self.appliquer_entrees();
         }
         // Une touche attendue pour un remappage est prise ici, avant que le
         // reste ne la lise : sans cela, la frappe qui choisit le bouton A
@@ -3881,6 +3900,13 @@ impl eframe::App for TamagotchiApp {
             self.maintenir(broche);
         }
 
+        // Seul le mode temps réel suit la montre pendant une suspension.
+        if let Some(duree) = self.veille.intervalle(
+            std::time::SystemTime::now(), self.machine.is_running && self.vitesse == 1.0,
+        ) {
+            self.machine.periph.snsys.avancer_horloge(duree);
+            self.ancre_allure = None;
+        }
         self.appliquer_entrees();
         // Les octets deja arrives sont remis au controleur avant sa tranche
         // d'execution. Le port reste non bloquant, donc une liaison silencieuse
@@ -4733,3 +4759,5 @@ mod tests_vitesse {
         assert_eq!(budget_d_une_image(0, 1.0), 1);
     }
 }
+
+mod horloge;
