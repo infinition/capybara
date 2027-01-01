@@ -12,30 +12,6 @@ use crate::hw_bridge::{FlashInspector, UartBridge};
 use crate::i18n::{I18n, Language};
 use crate::ui::{ConsolePanel, CpuPanel, DisasmPanel, LcdPanel, MemoryPanel};
 
-/// Entete repliable du menu du clic droit, une seule section ouverte a la fois.
-///
-/// egui a bien un entete repliable, mais il garde son etat dans sa memoire :
-/// referme le menu, rouvre le, la section est encore depliee. Celui ci suit
-/// l'etat que l'application tient, et qu'elle remet a zero a la fermeture.
-fn section<R>(
-    ui: &mut egui::Ui,
-    ouverte: &mut Option<u8>,
-    numero: u8,
-    titre: &str,
-    contenu: impl FnOnce(&mut egui::Ui) -> R,
-) {
-    let depliee = *ouverte == Some(numero);
-    let fleche = if depliee { "v" } else { ">" };
-    if ui.button(format!("{}  {}", fleche, titre)).clicked() {
-        *ouverte = if depliee { None } else { Some(numero) };
-    }
-    if depliee {
-        ui.indent(("section", numero), |ui| {
-            contenu(ui);
-        });
-    }
-}
-
 /// Ouvre le choix d'une image.
 fn choisir_une_image(i18n: &I18n) -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()
@@ -134,6 +110,7 @@ fn open_dossier(chemin: &std::path::Path) -> std::io::Result<()> {
 /// Onglet du panneau lateral.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Onglet {
+    Accueil, Commandes, Outils,
     /// Chargement du dump, console du firmware, vitesse et diagnostic.
     Console,
     /// Connexion serie, captures et console UART.
@@ -182,6 +159,7 @@ enum ButDeLaSaisie {
 pub struct TamagotchiApp {
     veille: horloge::Veille,
     art: illustrations::Collection,
+    espace: bureau::Espace,
     /// Ce que la fenetre montre.
     pub mode: Mode,
     /// Dernier mode applique a la fenetre, pour ne poser les commandes de
@@ -237,12 +215,6 @@ pub struct TamagotchiApp {
     pub reprises: crate::emulator::reprises::Journal,
     /// Onglet ouvert dans le panneau lateral.
     pub onglet: Onglet,
-    /// Section depliee du menu du clic droit, une seule a la fois.
-    ///
-    /// Elle est tenue ici et non par egui : l'etat d'un entete repliable
-    /// d'egui survit a la fermeture du menu, et on le retrouvait ouvert au
-    /// clic droit suivant. Elle est refermee des que le menu se ferme.
-    section_menu: Option<u8>,
     /// Habillage de la console courante : papier, titre et vitre.
     pub fond: crate::gui::fond::Habillage,
     /// Texture du papier, papier et masque deja cuits ensemble.
@@ -563,7 +535,7 @@ impl TamagotchiApp {
             historique: crate::emulator::etat::Historique::default(),
             reprises: crate::emulator::reprises::Journal::default(),
             onglet: Onglet::Console,
-            section_menu: None,
+
             fond: crate::gui::fond::Habillage::default(),
             fond_texture: None,
             chapeau_texture: None,
@@ -624,6 +596,7 @@ impl TamagotchiApp {
             vitesse: 1.0,
             veille: Default::default(),
             art: Default::default(),
+            espace: Default::default(),
             ancre_allure: None,
             cycles_emules: 0,
             tray: None,
@@ -632,6 +605,12 @@ impl TamagotchiApp {
         // rallume : le dump et l'emplacement du dernier lancement sont rouverts
         // sans rien demander.
         app.reprendre_la_derniere_partie();
+        if std::env::args_os().any(|a| a == "--home") {
+            app.mode = Mode::Accueil;
+            app.restoring_mode = None;
+        }
+        bureau::style(&cc.egui_ctx);
+        app.espace.actualiser();
         // Le menu prend la langue relue dans les preferences.
         app.tray = crate::tray::Tray::new(&cc.egui_ctx, &app.i18n).ok();
         app
@@ -659,6 +638,7 @@ impl TamagotchiApp {
     /// Charge un dump de flash et rend compte de ce qui s'est reellement passe.
     /// Relit la liste des emplacements de sauvegarde du dump charge.
     fn rafraichir_emplacements(&mut self) {
+        self.espace.vues.clear();
         self.emplacements = match &self.machine.empreinte {
             Some(e) => crate::emulator::sauvegarde::emplacements(e),
             None => Vec::new(),
@@ -676,6 +656,12 @@ impl TamagotchiApp {
             return;
         };
         let chemin = crate::emulator::sauvegarde::chemin(&empreinte, &nom);
+        if self.machine.sauvegarde_active.as_ref().is_some_and(|p| p!=&chemin) {
+            if let Err(e) = self.machine.ecrire_sauvegarde() {
+                self.status_msg = Some(e);
+                return;
+            }
+        }
         match self.machine.ouvrir_sauvegarde(chemin) {
             Ok(true) => {
                 // La flash porte maintenant la partie : le firmware doit la
@@ -709,6 +695,8 @@ impl TamagotchiApp {
                 return;
             }
         }
+        self.espace.secours=false;
+        self.espace.images=false;
         self.emplacement_choisi = nom;
         crate::emulator::sauvegarde::retenir_emplacement(
             &empreinte,
@@ -745,6 +733,8 @@ impl TamagotchiApp {
             self.status_msg = Some(format!("{} : {}", self.i18n.choisir("Sauvegarde non creee", "Save not created"), e));
             return;
         }
+        self.espace.secours=false;
+        self.espace.images=false;
         self.emplacement_choisi = nom;
         crate::emulator::sauvegarde::retenir_emplacement(
             &empreinte,
@@ -862,6 +852,7 @@ impl TamagotchiApp {
         self.derniere_ecriture = std::time::Instant::now();
         if let Err(e) = self.machine.ecrire_sauvegarde() {
             self.status_msg = Some(format!("{} : {}", self.i18n.choisir("Sauvegarde non ecrite", "Save not written"), e));
+            self.espace.erreur = self.status_msg.clone();
         }
     }
 
@@ -869,7 +860,7 @@ impl TamagotchiApp {
         self.veille = Default::default();
         self.ancre_allure = None;
         let nouveau_chemin = path.to_string_lossy().to_string();
-        if self.load_path_input != nouveau_chemin {
+        if self.machine.sauvegarde_active.is_some() {
             if let Err(e) = self.machine.ecrire_sauvegarde() {
                 self.status_msg = Some(format!(
                     "{} : {}",
@@ -937,6 +928,7 @@ impl TamagotchiApp {
                         crate::emulator::sauvegarde::EMPLACEMENT_PAR_DEFAUT.to_string()
                     });
                 self.ouvrir_emplacement(emplacement);
+                self.espace.images=false;self.espace.secours=false;
                 // Le papier suit la console : il est relu a chaque changement.
                 self.papier_a_relire = true;
                 if a_chercher {
@@ -1134,6 +1126,7 @@ impl TamagotchiApp {
             return "Charge d'abord le dump de flash correspondant.".to_string();
         }
         self.machine.restaurer(&etat);
+        self.machine.periph.display.dirty = true;
         self.appuis.clear();
         self.maintenus.clear();
         self.tenus_distants.clear();
@@ -1488,7 +1481,7 @@ impl TamagotchiApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
         }
-        if !ctx.memory(|m| m.any_popup_open()) && response.hovered() {
+        if !egui::Popup::is_any_open(ctx) && response.hovered() {
             for (button, command) in [(egui::PointerButton::Primary, self.souris.primaire),
                 (egui::PointerButton::Middle, self.souris.milieu)] {
                 let pin = match command {
@@ -1627,6 +1620,7 @@ impl TamagotchiApp {
     /// Relit le papier de la console courante et en refait la texture.
     fn recharger_le_papier(&mut self, ctx: &Context) {
         self.art.relire();
+        self.espace.avant=None;
         self.art.choix = None;
         self.fond = crate::gui::fond::Habillage::default();
         self.fond_texture = None;
@@ -1637,6 +1631,8 @@ impl TamagotchiApp {
         };
         self.fond = crate::gui::fond::Habillage::lire(&dossier);
         self.art.charger(ctx, &self.fond.illustration);
+        if let Some(c) = ShellColor::TOUTES.into_iter().find(|c| c.nom()==self.fond.modele) {self.shell_color=c;}
+        self.espace.avant = None;
         self.recomposer_les_papiers(ctx);
     }
 
@@ -1679,475 +1675,6 @@ impl TamagotchiApp {
         });
     }
 
-    /// Habillage de la coque : papiers, masque, mot imprime, vitre, couleurs.
-    ///
-    /// Tout y est retenu par console, comme le papier de la vraie machine suit
-    /// la coque et non le Tamagotchi.
-    fn dessiner_l_habillage(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        // Le modele de coque ouvre la personnalisation : c'est le choix dont
-        // tous les autres dependent, puisqu'il donne les couleurs de depart.
-        // Il etait dans la barre du haut, ou il n'avait rien a voir avec le
-        // reste et poussait la barre hors de l'ecran.
-        ui.group(|ui| {
-            ui.label(egui::RichText::new(self.i18n.choisir("Modele de coque", "Shell model")).strong());
-            ui.horizontal_wrapped(|ui| {
-                for coque in ShellColor::TOUTES {
-                    if ui.selectable_label(self.shell_color == coque, coque.nom()).clicked() {
-                        self.shell_color = coque;
-                    }
-                }
-            });
-            ui.label(
-                egui::RichText::new(self.i18n.choisir(
-                    "Donne les couleurs de depart. Chaque reglage ci dessous s'y substitue.",
-                    "Provides the base colors. Each setting below overrides them.",
-                ))
-                    .small(),
-            );
-        });
-        ui.add_space(8.0);
-
-        ui.label(egui::RichText::new(self.i18n.choisir("Habillage de la coque", "Shell appearance")).strong());
-        let Some(dossier) = self.dossier_du_papier() else {
-            ui.label(egui::RichText::new(self.i18n.choisir("Charge une console d'abord.", "Load a console first.")).small());
-            return;
-        };
-        let mut change = false;
-        let mut recomposer = false;
-
-        // --- le fond de coque
-        ui.label(egui::RichText::new(self.i18n.choisir("Fond de la coque", "Shell background")).strong());
-        ui.horizontal(|ui| {
-            if ui
-                .button(self.i18n.choisir("Image...", "Image..."))
-                .on_hover_text(self.i18n.choisir("Couvre l'oeuf entier, derriere tout le reste", "Covers the whole egg behind every other layer"))
-                .clicked()
-            {
-                if let Some(chemin) = choisir_une_image(&self.i18n) {
-                    match crate::gui::fond::adopter_image(&chemin, &dossier, "coque") {
-                        Ok(nom) => {
-                            self.fond.coque_fichier = nom;
-                            self.fond.coque_cadrage = Default::default();
-                            change = true;
-                            recomposer = true;
-                        }
-                        Err(e) => self.status_msg = Some(format!(
-                            "{} : {}",
-                            self.i18n.choisir("Image refusee", "Image rejected"),
-                            e
-                        )),
-                    }
-                }
-            }
-            if !self.fond.coque_fichier.is_empty() && ui.button(self.i18n.choisir("Retirer", "Remove")).clicked() {
-                self.fond.retirer_le_fond(&dossier);
-                recomposer = true;
-            }
-        });
-        if !self.fond.coque_fichier.is_empty() {
-            let (c, r) = cadrage_reglable(ui, &mut self.fond.coque_cadrage, self.i18n.choisir("fond", "background"), &self.i18n);
-            change |= c;
-            recomposer |= r;
-            change |= ui
-                .checkbox(&mut self.fond.inclut_le_chapeau, self.i18n.choisir("monte jusque sur le chapeau", "extends over the cap"))
-                .changed();
-        }
-
-        ui.separator();
-
-        // --- le papier autour de l'ecran
-        ui.label(egui::RichText::new(self.i18n.choisir("Autour de l'ecran", "Around the screen")).strong());
-        ui.horizontal(|ui| {
-            if ui
-                .button(self.i18n.choisir("Image...", "Image..."))
-                .on_hover_text(
-                    self.i18n.choisir(
-                        "L'image se glisse sous la fenetre transparente, comme le papier imprime de la vraie console.",
-                        "The image slides under the transparent window, like the printed paper of the real console.",
-                    ),
-                )
-                .clicked()
-            {
-                if let Some(chemin) = choisir_une_image(&self.i18n) {
-                    match crate::gui::fond::adopter_image(&chemin, &dossier, "fond") {
-                        Ok(nom) => {
-                            self.fond.fichier = nom;
-                            self.fond.papier = Default::default();
-                            change = true;
-                            recomposer = true;
-                        }
-                        Err(e) => self.status_msg = Some(format!(
-                            "{} : {}",
-                            self.i18n.choisir("Image refusee", "Image rejected"),
-                            e
-                        )),
-                    }
-                }
-            }
-            if !self.fond.fichier.is_empty() && ui.button(self.i18n.choisir("Retirer", "Remove")).clicked() {
-                self.fond.retirer_le_papier(&dossier);
-                recomposer = true;
-            }
-        });
-        if !self.fond.fichier.is_empty() {
-            let (c, r) = cadrage_reglable(ui, &mut self.fond.papier, self.i18n.choisir("papier", "paper"), &self.i18n);
-            change |= c;
-            recomposer |= r;
-        }
-
-        // --- le masque, qui decoupe ce papier la
-        ui.horizontal(|ui| {
-            if ui
-                .button(self.i18n.choisir("Masque...", "Mask..."))
-                .on_hover_text(
-                    self.i18n.choisir(
-                        "Decoupe l'image autour de l'ecran. Noir et blanc : le noir laisse voir l'image, le blanc la cache, et ce qui est hors de l'image est cache aussi.",
-                        "Cuts the image around the screen. Black and white: black shows the image, white hides it, and anything outside the mask is hidden too.",
-                    ),
-                )
-                .clicked()
-            {
-                if let Some(chemin) = choisir_une_image(&self.i18n) {
-                    match crate::gui::fond::adopter_image(&chemin, &dossier, "masque") {
-                        Ok(nom) => {
-                            self.fond.masque = nom;
-                            self.fond.masque_cadrage = Default::default();
-                            change = true;
-                            recomposer = true;
-                        }
-                        Err(e) => self.status_msg = Some(format!(
-                            "{} : {}",
-                            self.i18n.choisir("Image refusee", "Image rejected"),
-                            e
-                        )),
-                    }
-                }
-            }
-            if !self.fond.masque.is_empty() && ui.button(self.i18n.choisir("Retirer", "Remove")).clicked() {
-                self.fond.retirer_le_masque(&dossier);
-                recomposer = true;
-            }
-        });
-        if !self.fond.masque.is_empty() {
-            let (c, r) = cadrage_reglable(ui, &mut self.fond.masque_cadrage, self.i18n.choisir("masque", "mask"), &self.i18n);
-            change |= c;
-            recomposer |= r;
-        }
-
-        // La fenetre elle meme, taille et position, independamment de l'ecran.
-        change |= ui
-            .add(egui::Slider::new(&mut self.fond.fenetre_taille, 0.3..=2.2).text(self.i18n.choisir("taille", "size")).fixed_decimals(3).step_by(0.001))
-            .changed();
-        change |= ui
-            .add(egui::Slider::new(&mut self.fond.fenetre_dy, -0.4..=0.4).text(self.i18n.choisir("haut / bas", "up / down")).fixed_decimals(3).step_by(0.001))
-            .changed();
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.fenetre_rotation, -180.0..=180.0)
-                    .text(self.i18n.choisir("rotation du calque", "layer rotation"))
-                    .fixed_decimals(2)
-                    .step_by(0.1),
-            )
-            .changed();
-        change |= ui
-            .checkbox(&mut self.fond.fenetre_deborde, self.i18n.choisir("peut deborder de la coque", "may extend beyond the shell"))
-            .changed();
-        if ui.button(self.i18n.choisir("Fenetre d'origine", "Original window")).clicked() {
-            self.fond.fenetre_taille = 1.0;
-            self.fond.fenetre_dy = 0.0;
-            change = true;
-        }
-
-        ui.separator();
-
-        // --- le chapeau, quand il n'est pas couvert par le papier general
-        if !(!self.fond.coque_fichier.is_empty() && self.fond.inclut_le_chapeau) {
-            ui.label(egui::RichText::new(self.i18n.choisir("Chapeau", "Cap")).strong());
-            ui.horizontal(|ui| {
-                let mut teinte = self.fond.chapeau_couleur.is_some();
-                if ui.checkbox(&mut teinte, self.i18n.choisir("couleur", "color")).changed() {
-                    self.fond.chapeau_couleur = if teinte {
-                        let c = self.shell_color.couleurs().calotte;
-                        Some([c.r(), c.g(), c.b()])
-                    } else {
-                        None
-                    };
-                    change = true;
-                }
-                if let Some(rvb) = &mut self.fond.chapeau_couleur {
-                    change |= ui.color_edit_button_srgb(rvb).changed();
-                } else {
-                    ui.label(egui::RichText::new(self.i18n.choisir("celle de la coque", "shell default")).small());
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button(self.i18n.choisir("Image du chapeau...", "Cap image...")).clicked() {
-                    if let Some(chemin) = choisir_une_image(&self.i18n) {
-                        match crate::gui::fond::adopter_image(&chemin, &dossier, "chapeau") {
-                            Ok(nom) => {
-                                self.fond.chapeau_fichier = nom;
-                                self.fond.chapeau_cadrage = Default::default();
-                                change = true;
-                                recomposer = true;
-                            }
-                            Err(e) => self.status_msg = Some(format!(
-                                "{} : {}",
-                                self.i18n.choisir("Image refusee", "Image rejected"),
-                                e
-                            )),
-                        }
-                    }
-                }
-                if !self.fond.chapeau_fichier.is_empty() && ui.button(self.i18n.choisir("Retirer", "Remove")).clicked() {
-                    self.fond.retirer_le_chapeau(&dossier);
-                    recomposer = true;
-                }
-            });
-            if !self.fond.chapeau_fichier.is_empty() {
-                let (c, r) = cadrage_reglable(ui, &mut self.fond.chapeau_cadrage, self.i18n.choisir("chapeau", "cap"), &self.i18n);
-                change |= c;
-                recomposer |= r;
-            }
-            ui.separator();
-        }
-
-        // --- le mot imprime au dessus de l'ecran
-        change |= ui
-            .checkbox(&mut self.fond.titre_visible, self.i18n.choisir("Mot imprime", "Printed title"))
-            .changed();
-        if self.fond.titre_visible {
-            change |= ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.fond.titre)
-                        .hint_text("CAPYBARA")
-                        .desired_width(180.0),
-                )
-                .changed();
-            change |= ui
-                .add(egui::Slider::new(&mut self.fond.titre_taille, 0.3..=3.0).text(self.i18n.choisir("taille", "size")).fixed_decimals(3).step_by(0.001))
-                .changed();
-            change |= ui
-                .add(
-                    egui::Slider::new(&mut self.fond.titre_dy, -0.6..=0.6)
-                        .text(self.i18n.choisir("haut / bas", "up / down"))
-                        .fixed_decimals(3)
-                        .step_by(0.001),
-                )
-                .changed();
-            ui.horizontal(|ui| {
-                let mut choisie = self.fond.titre_couleur.is_some();
-                if ui.checkbox(&mut choisie, self.i18n.choisir("couleur", "color")).changed() {
-                    self.fond.titre_couleur = if choisie {
-                        let a = self.shell_color.couleurs().accent;
-                        Some([a.r(), a.g(), a.b()])
-                    } else {
-                        None
-                    };
-                    change = true;
-                }
-                if let Some(rvb) = &mut self.fond.titre_couleur {
-                    change |= ui.color_edit_button_srgb(rvb).changed();
-                } else {
-                    ui.label(egui::RichText::new(self.i18n.choisir("celle de la coque", "shell default")).small());
-                }
-                change |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.fond.titre_opacite)
-                            .speed(0.005)
-                            .range(0.0..=1.0)
-                            .fixed_decimals(2),
-                    )
-                    .on_hover_text(self.i18n.choisir("opacite", "opacity"))
-                    .changed();
-            });
-        }
-
-        ui.separator();
-
-        // --- la vitre autour de la dalle
-        change |= ui
-            .checkbox(&mut self.fond.vitre_visible, self.i18n.choisir("Vitre autour de l'ecran", "Glass around the screen"))
-            .changed();
-        if self.fond.vitre_visible {
-            change |= ui
-                .add(
-                    egui::Slider::new(&mut self.fond.vitre_epaisseur, 0.0..=0.10)
-                        .text(self.i18n.choisir("epaisseur", "thickness"))
-                        .fixed_decimals(4)
-                        .step_by(0.0002),
-                )
-                .changed();
-            change |= ui
-                .color_edit_button_srgb(&mut self.fond.vitre_couleur)
-                .changed();
-        } else {
-            ui.label(
-                egui::RichText::new(self.i18n.choisir("Sans vitre, c'est la dalle qui prend l'arrondi.", "Without glass, the display itself gets rounded corners."))
-                    .small()
-                    .color(egui::Color32::GRAY),
-            );
-        }
-
-        ui.separator();
-
-        // --- la dalle
-        ui.label(egui::RichText::new(self.i18n.choisir("Ecran", "Screen")).strong());
-        change |= ui
-            .add(egui::Slider::new(&mut self.fond.ecran_taille, 0.3..=2.0).text(self.i18n.choisir("taille", "size")).fixed_decimals(3).step_by(0.001))
-            .changed();
-        change |= ui
-            .add(egui::Slider::new(&mut self.fond.ecran_dy, -0.4..=0.4).text(self.i18n.choisir("haut / bas", "up / down")).fixed_decimals(3).step_by(0.001))
-            .changed();
-        if ui.button(self.i18n.choisir("Ecran d'origine", "Original screen")).clicked() {
-            self.fond.ecran_taille = 1.0;
-            self.fond.ecran_dy = 0.0;
-            change = true;
-        }
-
-        ui.separator();
-
-        // --- les trois boutons
-        ui.label(egui::RichText::new(self.i18n.choisir("Boutons", "Buttons")).strong());
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.boutons_dy, -0.4..=0.4)
-                    .text(self.i18n.choisir("haut / bas", "up / down"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .changed();
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.boutons_ecart, 0.2..=2.5)
-                    .text(self.i18n.choisir("ecartement", "spacing"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .changed();
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.boutons_taille, 0.3..=2.5)
-                    .text(self.i18n.choisir("taille", "size"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .changed();
-
-        ui.separator();
-
-        // --- le relief et les ombres
-        ui.label(egui::RichText::new(self.i18n.choisir("Relief", "Depth")).strong());
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.relief_coque, -1.0..=1.0)
-                    .text(self.i18n.choisir("relief de la coque", "shell depth"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .on_hover_text(self.i18n.choisir(
-                "Degrade et reflet, comme sur un plastique bombe. En negatif, la lumiere vient d'en bas.",
-                "Gradient and highlight, like curved plastic. Negative lights it from below.",
-            ))
-            .changed();
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.ombre_fenetre, -0.25..=0.25)
-                    .text(self.i18n.choisir("ombre du calque", "layer shadow"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .changed();
-        change |= ui
-            .add(
-                egui::Slider::new(&mut self.fond.ombre_ecran, -0.25..=0.25)
-                    .text(self.i18n.choisir("ombre de l'ecran", "screen shadow"))
-                    .fixed_decimals(3)
-                    .step_by(0.001),
-            )
-            .changed();
-
-        ui.separator();
-
-        // --- les couleurs de la coque et des commandes
-        ui.label(egui::RichText::new(self.i18n.choisir("Couleurs", "Colors")).strong());
-        for (etiquette, defaut, champ) in [
-            (self.i18n.choisir("corps", "body"), self.shell_color.couleurs().corps, 0usize),
-            (self.i18n.choisir("autour de l'ecran", "around screen"), self.shell_color.couleurs().motif, 1),
-            (self.i18n.choisir("traits", "outlines"), self.shell_color.couleurs().ombre, 2),
-            (self.i18n.choisir("boutons", "buttons"), self.shell_color.couleurs().bouton, 3),
-            (self.i18n.choisir("molette", "wheel"), self.shell_color.couleurs().accent, 4),
-        ] {
-            ui.horizontal(|ui| {
-                let actuel = match champ {
-                    0 => &mut self.fond.corps_couleur,
-                    1 => &mut self.fond.motif_couleur,
-                    2 => &mut self.fond.bordure_couleur,
-                    3 => &mut self.fond.bouton_couleur,
-                    _ => &mut self.fond.molette_couleur,
-                };
-                let mut choisie = actuel.is_some();
-                if ui.checkbox(&mut choisie, etiquette).changed() {
-                    *actuel = if choisie {
-                        Some([defaut.r(), defaut.g(), defaut.b()])
-                    } else {
-                        None
-                    };
-                    change = true;
-                }
-                if let Some(rvb) = actuel {
-                    change |= ui.color_edit_button_srgb(rvb).changed();
-                } else {
-                    ui.label(egui::RichText::new(self.i18n.choisir("celle de la coque", "shell default")).small());
-                }
-                // L'opacite vit a part de la couleur : une piece qui suit
-                // l'edition peut quand meme devenir translucide.
-                let opacite = match champ {
-                    0 => &mut self.fond.corps_opacite,
-                    1 => &mut self.fond.motif_opacite,
-                    2 => &mut self.fond.bordure_opacite,
-                    3 => &mut self.fond.bouton_opacite,
-                    _ => &mut self.fond.molette_opacite,
-                };
-                change |= ui
-                    .add(
-                        egui::DragValue::new(opacite)
-                            .speed(0.005)
-                            .range(0.0..=1.0)
-                            .fixed_decimals(2),
-                    )
-                    .on_hover_text(self.i18n.choisir("opacite", "opacity"))
-                    .changed();
-            });
-        }
-
-        ui.separator();
-        if ui
-            .button(self.i18n.choisir("Tout remettre par defaut", "Restore all defaults"))
-            .on_hover_text(
-                self.i18n.choisir(
-                    "Rend a la coque son apparence d'origine. Les images importees sont effacees.",
-                    "Gives the shell back its original look. Imported images are erased.",
-                ),
-            )
-            .clicked()
-        {
-            self.fond.retirer_le_fond(&dossier);
-            self.fond.retirer_le_papier(&dossier);
-            self.fond.retirer_le_masque(&dossier);
-            self.fond.retirer_le_chapeau(&dossier);
-            self.fond = crate::gui::fond::Habillage::default();
-            change = true;
-            recomposer = true;
-        }
-
-        if change || recomposer {
-            self.fond.ecrire(&dossier);
-        }
-        if recomposer {
-            self.recomposer_les_papiers(ctx);
-        }
-    }
-
     /// Fenetre de saisie du nom d'une nouvelle sauvegarde.
     ///
     /// Elle est dessinee dans tous les modes : le mode jeu n'a pas de panneau
@@ -2170,6 +1697,7 @@ impl TamagotchiApp {
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .open(&mut ouverte)
             .show(ctx, |ui| {
+                ui.strong(self.i18n.t("save.warning"));
                 ui.label(egui::RichText::new(&nom).strong());
                 ui.label(
                     egui::RichText::new(self.i18n.choisir(
@@ -2428,9 +1956,18 @@ impl TamagotchiApp {
         self.veille = Default::default();
         self.ancre_allure = None;
         let Some(etat) = self.reprises.restaurer(indice) else {
+            self.espace.erreur=Some(self.i18n.t("save.snaperror"));
             self.status_msg = Some(self.i18n.choisir("Point de reprise illisible.", "Unreadable recovery point.").to_string());
             return;
         };
+        if !self.reprises.prendre_maintenant(&self.machine) {
+            self.espace.erreur = Some(self.i18n.t("save.fail"));
+            return;
+        }
+        self.reprises.reprendre();
+        self.vitesse=0.0;
+        self.espace.secours=false;
+        self.espace.confirmation=None;
         let quand = self
             .reprises
             .points()
@@ -2438,6 +1975,7 @@ impl TamagotchiApp {
             .map(|p| p.quand.format("%H:%M").to_string())
             .unwrap_or_default();
         self.machine.restaurer(&etat);
+        self.machine.periph.display.dirty = true;
         self.appuis.clear();
         self.maintenus.clear();
         self.tenus_distants.clear();
@@ -2445,166 +1983,6 @@ impl TamagotchiApp {
         self.historique.vider();
         self.debit_depart = (self.machine.cpu.cycles, std::time::Instant::now());
         self.status_msg = Some(format!("{} {}.", self.i18n.choisir("Console revenue a", "Console restored to"), quand));
-    }
-
-    /// Liste des points de reprise, avec l'heure et l'age de chacun.
-    fn dessiner_les_reprises(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(self.i18n.choisir("Points de reprise", "Recovery points")).strong());
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} {}",
-                    self.reprises.points().len(),
-                    self.i18n.choisir("points", "points")
-                ))
-                .small(),
-            );
-        });
-        if !self.reprises.actif() {
-            ui.label(egui::RichText::new(self.i18n.choisir("Ouvre une partie pour en garder.", "Open a game to keep recovery points.")).small());
-            return;
-        }
-        ui.horizontal(|ui| {
-            if ui.button(self.i18n.choisir("Poser un point", "Create recovery point")).clicked() {
-                self.poser_un_point();
-            }
-            if ui
-                .button(self.i18n.choisir("Importer...", "Import..."))
-                .on_hover_text(self.i18n.choisir("Ajoute un fichier .tamastate a la liste ci dessous", "Adds a .tamastate file to the list below"))
-                .clicked()
-            {
-                self.importer_un_point();
-            }
-            if ui.button(self.i18n.choisir("Exporter l'etat", "Export state")).clicked() {
-                self.exporter_l_etat();
-            }
-        });
-        if self.reprises.points().is_empty() {
-            ui.label(
-                egui::RichText::new(self.i18n.choisir("Le premier point est pris apres une minute de jeu.", "The first recovery point is created after one minute of play."))
-                    .small()
-                    .color(egui::Color32::GRAY),
-            );
-            return;
-        }
-        ui.label(
-            egui::RichText::new(self.i18n.choisir(
-                "Cliquez sur une heure pour y ramener la console. Un point est pris chaque minute et garde jusqu'a douze heures.",
-                "Click a time to restore the console. A point is created every minute and kept for up to twelve hours.",
-            ))
-            .small()
-            .color(egui::Color32::GRAY),
-        );
-        // Du plus recent au plus ancien : c'est dans cet ordre qu'on cherche.
-        let mut a_restaurer = None;
-        let mut a_oublier = None;
-        let mut a_exporter = None;
-        egui::ScrollArea::vertical()
-            .max_height(150.0)
-            .id_salt("reprises")
-            .show(ui, |ui| {
-                for (indice, point) in self.reprises.points().iter().enumerate().rev() {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button(egui::RichText::new(point.quand.format("%H:%M").to_string()))
-                            .on_hover_text(self.i18n.choisir("Ramener la console a cet instant", "Restore the console to this point"))
-                            .clicked()
-                        {
-                            a_restaurer = Some(indice);
-                        }
-                        let age = match self.i18n.language() {
-                            Language::En => point.age_lisible_en(),
-                            Language::Zh => point.age_lisible_zh(),
-                            Language::Fr => point.age_lisible(),
-                        };
-                        ui.label(egui::RichText::new(age).small());
-                        ui.label(
-                            egui::RichText::new(point.quand.format("%d/%m").to_string())
-                                .small()
-                                .color(egui::Color32::GRAY),
-                        );
-                        if ui
-                            .small_button("^")
-                            .on_hover_text(self.i18n.choisir("Exporter ce point vers un fichier", "Export this point to a file"))
-                            .clicked()
-                        {
-                            a_exporter = Some(indice);
-                        }
-                        if ui.small_button("x").on_hover_text(self.i18n.choisir("Effacer ce point", "Delete this point")).clicked() {
-                            a_oublier = Some(indice);
-                        }
-                    });
-                }
-            });
-        if let Some(indice) = a_restaurer {
-            self.revenir_au_point(indice);
-        }
-        if let Some(indice) = a_exporter {
-            self.exporter_un_point(indice);
-        }
-        if let Some(indice) = a_oublier {
-            self.reprises.oublier(indice);
-        }
-    }
-
-    /// Menu de choix de console, pour changer d'edition sans repasser par
-    /// l'accueil.
-    ///
-    /// Les dumps proposes sont ceux du dossier de donnees. Un dump importe
-    /// d'ailleurs y est recopie a l'import, il apparait donc ici ensuite.
-    fn menu_des_consoles(&mut self, ui: &mut egui::Ui) {
-        let connus = crate::emulator::sauvegarde::firmwares_connus();
-        let courant_complet = std::path::Path::new(&self.load_path_input)
-            .file_stem()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.i18n.choisir("aucune", "none").to_string());
-        let courant = if courant_complet.chars().count() > 24 {
-            let court: String = courant_complet.chars().take(21).collect();
-            format!("{court}...")
-        } else {
-            courant_complet.clone()
-        };
-        let mut voulue = None;
-        let reponse = ui.menu_button(
-            format!("{} {}", self.i18n.choisir("Console :", "Console :"), courant),
-            |ui| {
-            if connus.is_empty() {
-                ui.label(egui::RichText::new(self.i18n.choisir(
-                    "Aucun dump dans le dossier de donnees.",
-                    "No dump in the data folder.",
-                )).small());
-            }
-            for chemin in &connus {
-                let nom = chemin
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let choisi = self.load_path_input == chemin.to_string_lossy().to_string();
-                if ui.selectable_label(choisi, &nom).clicked() {
-                    if !choisi {
-                        voulue = Some(chemin.clone());
-                    }
-                    ui.close_kind(egui::UiKind::Menu);
-                }
-            }
-            ui.separator();
-            if ui.button(self.i18n.choisir("Importer un dump...", "Import a dump...")).clicked() {
-                if let Some(chemin) = rfd::FileDialog::new()
-                    .add_filter("Dump de flash", &["bin", "rom", "dump", "raw"])
-                    .set_title(self.i18n.choisir("Choisir un dump de flash", "Choose a flash dump"))
-                    .pick_file()
-                {
-                    voulue = Some(crate::emulator::sauvegarde::adopter_firmware(&chemin));
-                }
-                ui.close_kind(egui::UiKind::Menu);
-            }
-        });
-        if courant != courant_complet {
-            reponse.response.on_hover_text(courant_complet);
-        }
-        if let Some(chemin) = voulue {
-            self.load_firmware(chemin);
-        }
     }
 
     fn dessiner_langue(&mut self, ui: &mut egui::Ui) {
@@ -2723,12 +2101,14 @@ impl TamagotchiApp {
         if self.mode_applique == Some(self.mode) {
             return;
         }
+        let meme_fenetre = matches!(self.mode_applique,Some(Mode::Accueil|Mode::Inspection)) && self.mode!=Mode::Jeu;
         self.mode_applique = Some(self.mode);
         self.retenir_la_partie();
+        if meme_fenetre { return; }
         let screen = self.mode == Mode::Jeu && self.lcd_only();
         let lcd = &self.machine.periph.display;
         let native = egui::vec2(lcd.width as f32, lcd.height as f32);
-        let min_size = if screen { native } else { egui::vec2(300.0, 380.0) };
+        let min_size = if screen { native } else if self.mode == Mode::Jeu { egui::vec2(300.0, 380.0) } else {egui::vec2(340.,400.)};
         ctx.send_viewport_cmd(Cmd::MinInnerSize(min_size));
         let mut title = if self.machine.empreinte.is_some() {
             format!("{} · Capybara", self.lcd_resolution())
@@ -2740,12 +2120,6 @@ impl TamagotchiApp {
         }
         ctx.send_viewport_cmd(Cmd::Title(title));
         match self.mode {
-            Mode::Accueil => {
-                #[cfg(target_os = "macos")]
-                ctx.send_viewport_cmd(Cmd::Transparent(false));
-                ctx.send_viewport_cmd(Cmd::Decorations(true));
-                ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(560.0, 600.0)));
-            }
             Mode::Jeu => {
                 // Sous macOS, une fenetre transparente garde une barre de titre
                 // transparente des que les decorations sont actives. On ne
@@ -2769,171 +2143,16 @@ impl TamagotchiApp {
                 };
                 ctx.send_viewport_cmd(Cmd::InnerSize(size));
             }
-            Mode::Inspection => {
+            Mode::Inspection | Mode::Accueil => {
                 #[cfg(target_os = "macos")]
                 ctx.send_viewport_cmd(Cmd::Transparent(false));
                 ctx.send_viewport_cmd(Cmd::Decorations(true));
-                ctx.send_viewport_cmd(Cmd::InnerSize(egui::vec2(1180.0, 800.0)));
+                ctx.send_viewport_cmd(Cmd::WindowLevel(egui::viewport::WindowLevel::Normal));
+                let dispo=ctx.input(|i|i.viewport().monitor_size).unwrap_or(egui::vec2(1200.,900.));
+                let size=self.espace.taille.unwrap_or(egui::vec2(1060.,740.)).min(dispo*0.9);
+                ctx.send_viewport_cmd(Cmd::InnerSize(size));
             }
         }
-    }
-
-    /// Ecran de depart : le dump, l'emplacement, puis on joue.
-    fn dessiner_accueil(&mut self, ctx: &Context) {
-        CentralPanel::default().show(ctx, |ui| {
-            self.dessiner_langue(ui);
-            self.bouton_machines(ui);
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("Capybara").size(28.0).strong());
-                ui.label(
-                    egui::RichText::new(self.i18n.choisir(
-                        "emulateur du SoC Sonix SNC7340",
-                        "Sonix SNC7340 SoC emulator",
-                    ))
-                        .small()
-                        .color(egui::Color32::GRAY),
-                );
-            });
-            ui.add_space(20.0);
-
-            ui.group(|ui| {
-                ui.label(egui::RichText::new(self.i18n.choisir("Console", "Console")).strong());
-                // Les dumps deja connus, un bouton chacun : changer d'edition
-                // ne doit pas demander de retrouver un fichier.
-                let connus = crate::emulator::sauvegarde::firmwares_connus();
-                if connus.is_empty() {
-                    ui.label(
-                        egui::RichText::new(self.i18n.choisir(
-                            "Aucun dump connu. Importes-en un.",
-                            "No known dump. Import one.",
-                        ))
-                            .small()
-                            .color(egui::Color32::GRAY),
-                    );
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for chemin in &connus {
-                            let nom = chemin
-                                .file_stem()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let courant = self.load_path_input
-                                == chemin.to_string_lossy().to_string();
-                            if ui.selectable_label(courant, &nom).clicked() && !courant {
-                                self.load_firmware(chemin.clone());
-                            }
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(self.i18n.choisir("Importer un dump...", "Import a dump...")).clicked() {
-                        if let Some(chemin) = rfd::FileDialog::new()
-                            .add_filter("Dump de flash", &["bin", "rom", "dump", "raw"])
-                            .set_title(self.i18n.choisir("Choisir un dump de flash", "Choose a flash dump"))
-                            .pick_file()
-                        {
-                            // Le dump est recopie dans le dossier de donnees :
-                            // il reste disponible meme si l'original bouge.
-                            let range = crate::emulator::sauvegarde::adopter_firmware(&chemin);
-                            self.load_firmware(range);
-                        }
-                    }
-                    if ui.small_button(self.i18n.choisir("Ouvrir le dossier", "Open folder")).clicked() {
-                        let dossier = crate::emulator::sauvegarde::dossier_firmwares();
-                        let _ = std::fs::create_dir_all(&dossier);
-                        let _ = open_dossier(&dossier);
-                    }
-                });
-                if self.machine.empreinte.is_some() {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}, coque {}",
-                            self.machine.edition.nom(),
-                            self.shell_color.nom()
-                        ))
-                        .small(),
-                    );
-                }
-                ui.add_space(6.0);
-                self.dessiner_la_cle(ui);
-            });
-
-            ui.add_space(8.0);
-
-            ui.group(|ui| {
-                ui.label(egui::RichText::new(self.i18n.choisir("Partie", "Game")).strong());
-                if self.machine.empreinte.is_none() {
-                    ui.label(egui::RichText::new(self.i18n.choisir("Charge d'abord un dump.", "Load a dump first.")).small());
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        for nom in self.emplacements.clone() {
-                            if ui
-                                .selectable_label(self.emplacement_choisi == nom, &nom)
-                                .clicked()
-                            {
-                                self.ouvrir_emplacement(nom);
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.nouvel_emplacement)
-                                .hint_text(self.i18n.choisir("nouvelle partie", "new game"))
-                                .desired_width(180.0),
-                        );
-                        if ui.button(self.i18n.choisir("Creer", "Create")).clicked() && !self.nouvel_emplacement.is_empty() {
-                            let nom = self.nouvel_emplacement.clone();
-                            self.nouvel_emplacement.clear();
-                            self.creer_emplacement_depuis_partie_courante(nom);
-                        }
-                    });
-                    ui.label(
-                        egui::RichText::new(
-                            self.i18n.choisir(
-                                "La partie s'ecrit toute seule et vieillit en temps reel, meme ordinateur eteint.",
-                                "The game saves automatically and keeps aging in real time while the computer is off.",
-                            ),
-                        )
-                        .small()
-                        .color(egui::Color32::GRAY),
-                    );
-                }
-            });
-
-            if self.machine.periph.display.my_lab {
-                ui.group(|ui| self.my_lab_sd_controls(ui));
-            }
-            ui.add_space(16.0);
-
-            ui.vertical_centered(|ui| {
-                let pret = self.machine.empreinte.is_some();
-                if ui
-                    .add_enabled(
-                        pret,
-                        egui::Button::new(egui::RichText::new(self.i18n.choisir("Jouer", "Play")).size(20.0).strong())
-                            .min_size(egui::vec2(220.0, 44.0)),
-                    )
-                    .clicked()
-                {
-                    self.mode = Mode::Jeu;
-                }
-                ui.add_space(6.0);
-                if ui
-                    .add(egui::Button::new(self.i18n.choisir("Reglages", "Settings")).min_size(egui::vec2(220.0, 30.0)))
-                    .clicked()
-                {
-                    self.mode = Mode::Inspection;
-                }
-            });
-
-            ui.add_space(10.0);
-            ui.label(
-                egui::RichText::new(self.message_etat())
-                    .small()
-                    .color(egui::Color32::from_rgb(220, 200, 90)),
-            );
-        });
     }
 
     /// Decoupe la fenetre a la forme de la coque, sous Windows.
@@ -3214,7 +2433,7 @@ impl TamagotchiApp {
     /// Mode jeu : la console seule, decoupee, deplacable sur le bureau.
     fn dessiner_jeu(&mut self, ctx: &Context) {
         CentralPanel::default()
-            .frame(egui::Frame::none())
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let zone = ui.available_rect_before_wrap();
 
@@ -3238,9 +2457,7 @@ impl TamagotchiApp {
                 if fond.drag_started() && !self.lcd_only() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-                if fond.secondary_clicked() {
-                    self.uart_bridge.refresh_ports();
-                }
+
 
                 self.rafraichir_la_texture(ctx);
                 if self.lcd_only() {
@@ -3249,348 +2466,11 @@ impl TamagotchiApp {
                     self.dessiner_la_console(ctx, ui, zone);
                 }
 
-                // Clic droit sur la coque : le menu de la fenetre.
-                let mut mode_voulu = None;
-                // Sortie du champ pour la duree du menu : la fermeture qui
-                // suit ne peut pas emprunter `self` deux fois.
-                let mut section_ouverte = self.section_menu;
-                // Vrai tant que le menu est dessine. C'est le seul temoin sur
-                // par lequel savoir qu'il est ouvert : `any_popup_open` ne
-                // compte pas les menus contextuels, s'y fier remettait la
-                // section a zero a chaque image et rien ne se depliait plus.
-                let mut menu_dessine = false;
-                let mut console_voulue = None;
-                let mut zoom_voulu = None;
-                let mut point_voulu = None;
-                let mut poser_un_point = false;
-                let mut importer_un_point = false;
-                let mut exporter_l_etat = false;
-                let mut partie_voulue = None;
-                let mut basculer_le_son = false;
-                let mut basculer_le_dessus = false;
-                let mut ouvrir_la_saisie = false;
-                let mut port_uart_voulu = None;
-                let mut deconnecter_uart = false;
-                let mut langue_voulue = None;
-                // Depuis egui 0.32, `fond.context_menu` ferme le popup des le
-                // moindre clic interne (`CloseOnClick`), ce qui empechait de
-                // deplier les sections (Partie, Console, UART, etc.). On passe
-                // en `CloseOnClickOutside` et chaque action ferme explicitement
-                // le menu via `ui.close_kind(egui::UiKind::Menu)`.
-                egui::Popup::context_menu(&fond)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                    menu_dessine = true;
-                    let mut only = self.screen_only;
-                    if !self.machine.periph.display.my_lab &&
-                        ui.checkbox(&mut only, self.i18n.choisir("Ecran seul", "Screen only")).changed()
-                    {
-                        self.screen_only = only;
-                        self.mode_applique = None;
-                        self.retenir_la_partie();
-                        ui.close_kind(egui::UiKind::Menu);
-                    }
-                    ui.label(format!("LCD {}", self.lcd_resolution()));
-                    if self.lcd_only() {
-                        ui.horizontal(|ui| {
-                            for scale in 1..=4 {
-                                if ui.selectable_label(self.screen_scale == scale, format!("{scale}×")).clicked() {
-                                    self.screen_scale = scale;
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                                    self.mode_applique = None;
-                                    self.retenir_la_partie();
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                        });
-                    }
-                    self.bouton_machines(ui);
-                    let compact = self.lcd_only() && zone.width() < 260.0;
-                    if !compact {
-                        self.dessiner_captures(ui);
-                    }
-                    ui.separator();
-                    // Des sections qui se deplient sur place, et non des sous
-                    // menus. La fenetre du mode jeu fait quatre cents pixels de
-                    // large : un sous menu n'y tient pas a droite, egui le
-                    // renvoie a gauche, et il recouvre le menu qui l'a ouvert.
-                    if !compact {
-                        ui.set_min_width(210.0);
-                    }
-                    egui::ScrollArea::vertical().max_height(if compact { 48.0 } else { 360.0 }).show(ui, |ui| {
-                        if self.machine.periph.display.my_lab {
-                            section(ui, &mut section_ouverte, 6, "SD", |ui| self.my_lab_sd_controls(ui));
-                        }
-                        if compact {
-                            section(ui, &mut section_ouverte, 5, "Capture", |ui| self.dessiner_captures(ui));
-                        }
-                        section(ui, &mut section_ouverte, 0, self.i18n.choisir("Partie", "Game"), |ui| {
-                            if self.machine.empreinte.is_none() {
-                                ui.label(egui::RichText::new(self.i18n.choisir("Aucune console chargee.", "No console loaded.")).small());
-                            }
-                            for nom in self.emplacements.clone() {
-                                let courant = self.emplacement_choisi == nom;
-                                if ui.selectable_label(courant, &nom).clicked() {
-                                    if !courant {
-                                        partie_voulue = Some(nom);
-                                    }
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                            if ui
-                                .button(self.i18n.choisir("Nouvelle partie", "New game"))
-                                .on_hover_text(self.i18n.choisir("Cree une partie nommee toute seule", "Starts a fresh game with an automatic name"))
-                                .clicked()
-                            {
-                                partie_voulue = Some(self.nom_de_partie_libre());
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                            if ui
-                                .button(self.i18n.choisir("Nouvelle sauvegarde...", "Save as..."))
-                                .on_hover_text(self.i18n.choisir("Enregistre la partie courante sous un nouveau nom", "Saves the current game under a new name"))
-                                .clicked()
-                            {
-                                ouvrir_la_saisie = true;
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                        });
-
-                        section(ui, &mut section_ouverte, 1, "Console", |ui| {
-                            for chemin in crate::emulator::sauvegarde::firmwares_connus() {
-                                let nom = chemin
-                                    .file_stem()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_default();
-                                let courant =
-                                    self.load_path_input == chemin.to_string_lossy().to_string();
-                                if ui.selectable_label(courant, &nom).clicked() {
-                                    if !courant {
-                                        console_voulue = Some(chemin.clone());
-                                    }
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                        });
-
-                        section(ui, &mut section_ouverte, 4, "UART", |ui| {
-                            if self.uart_bridge.available_ports.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(self.i18n.choisir("Aucun port COM detecte.", "No COM port detected.")).small(),
-                                );
-                            }
-                            for port in self.uart_bridge.available_ports.clone() {
-                                let courant = self.uart_bridge.is_connected
-                                    && self.uart_bridge.port_name == port;
-                                if ui.selectable_label(courant, &port).clicked() {
-                                    if !courant {
-                                        port_uart_voulu = Some(port);
-                                    }
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                            if ui.button(self.i18n.choisir("Actualiser les ports", "Refresh ports")).clicked() {
-                                self.uart_bridge.refresh_ports();
-                            }
-                            #[cfg(unix)]
-                            {
-                                if let Some(path) = self.uart_bridge.virtual_port_name().map(str::to_owned) {
-                                    ui.label(egui::RichText::new(&path).monospace().small());
-                                    if ui.button(self.i18n.choisir("Copier le port virtuel", "Copy virtual port path")).clicked() {
-                                        ui.output_mut(|o| o.copied_text = path);
-                                    }
-                                } else if ui.button(self.i18n.choisir("Creer un UART virtuel", "Create virtual UART")).clicked() {
-                                    match self.uart_bridge.start_virtual_port() {
-                                        Ok(_) => self.machine.periph.uart.vider_la_ligne(),
-                                        Err(e) => self.status_msg = Some(format!("UART : {e}")),
-                                    }
-                                }
-                            }
-                            if self.uart_bridge.is_connected {
-                                ui.separator();
-                                if ui.button(self.i18n.choisir("Deconnecter", "Disconnect")).clicked() {
-                                    deconnecter_uart = true;
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                        });
-
-                        section(ui, &mut section_ouverte, 2, self.i18n.choisir("Ramener la console a...", "Restore console to..."), |ui| {
-                            if self.reprises.points().is_empty() {
-                                ui.label(
-                                    egui::RichText::new(self.i18n.choisir("Aucun point pour l'instant.", "No recovery point yet.")).small(),
-                                );
-                            }
-                            // Du plus recent au plus ancien, et pas plus de dix :
-                            // au dela la liste deviendrait illisible ici, et le
-                            // panneau d'inspection les montre tous.
-                            for (indice, point) in
-                                self.reprises.points().iter().enumerate().rev().take(10)
-                            {
-                                let etiquette = format!(
-                                    "{}   {}",
-                                    point.quand.format("%H:%M"),
-                                    match self.i18n.language() {
-                                        Language::En => point.age_lisible_en(),
-                                        Language::Zh => point.age_lisible_zh(),
-                                        Language::Fr => point.age_lisible(),
-                                    }
-                                );
-                                if ui.button(etiquette).clicked() {
-                                    point_voulu = Some(indice);
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(self.i18n.choisir("Poser un point maintenant", "Create recovery point now")).clicked() {
-                                poser_un_point = true;
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                            if ui.button(self.i18n.choisir("Importer un instantane...", "Import snapshot...")).clicked() {
-                                importer_un_point = true;
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                            if ui.button(self.i18n.choisir("Exporter l'etat courant...", "Export current state...")).clicked() {
-                                exporter_l_etat = true;
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                            if ui.button(self.i18n.choisir("Voir tous les points...", "View all recovery points...")).clicked() {
-                                mode_voulu = Some(Mode::Inspection);
-                                ui.close_kind(egui::UiKind::Menu);
-                            }
-                        });
-
-                        if !self.lcd_only() {
-                            section(ui, &mut section_ouverte, 3, self.i18n.choisir("Taille", "Size"), |ui| {
-                                if ui.button(self.i18n.choisir("Agrandir de 25 %", "Increase by 25%" )).clicked() {
-                                    zoom_voulu = Some((self.zoom_jeu * 1.25).min(3.0));
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                                if ui.button(self.i18n.choisir("Reduire de 25 %", "Decrease by 25%")).clicked() {
-                                    zoom_voulu = Some((self.zoom_jeu / 1.25).max(0.5));
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                                if ui.button(self.i18n.choisir("Taille d'origine", "Original size")).clicked() {
-                                    zoom_voulu = Some(1.0);
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            });
-                        }
-
-                        ui.separator();
-
-                        ui.horizontal(|ui| {
-                            ui.label(self.i18n.choisir("Langue :", "Language:"));
-                            for (langue, nom) in [(Language::Fr, "FR"), (Language::En, "EN"), (Language::Zh, "中文")] {
-                                if ui.selectable_label(self.i18n.language() == langue, nom).clicked() {
-                                    langue_voulue = Some(langue);
-                                    ui.close_kind(egui::UiKind::Menu);
-                                }
-                            }
-                        });
-
-                        ui.separator();
-
-                        if ui
-                            .button(if self.audio.enabled {
-                                self.i18n.choisir("Couper le son", "Mute")
-                            } else {
-                                self.i18n.choisir("Remettre le son", "Unmute")
-                            })
-                            .clicked()
-                        {
-                            basculer_le_son = true;
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-                        if ui
-                            .button(if self.toujours_devant {
-                                self.i18n.choisir("Ne plus rester au dessus", "Stop staying on top")
-                            } else {
-                                self.i18n.choisir("Rester au dessus", "Stay on top")
-                            })
-                            .clicked()
-                        {
-                            basculer_le_dessus = true;
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-
-                        ui.separator();
-
-                        if ui.button(self.i18n.choisir("Reglages", "Settings")).clicked() {
-                            mode_voulu = Some(Mode::Inspection);
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-                        if ui.button(self.i18n.choisir("Accueil", "Home")).clicked() {
-                            mode_voulu = Some(Mode::Accueil);
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-                        if ui.button(self.i18n.choisir("Reduire", "Minimise")).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-                        if ui.button(self.i18n.choisir("Fermer", "Close")).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                egui::Popup::context_menu(&fond).show(|ui|{
+                    egui::ScrollArea::vertical().max_height((zone.height()-24.).max(60.)).show(ui,|ui|{
+                        self.menu_jeu(ui);
                     });
                 });
-                if ouvrir_la_saisie {
-                    self.but_de_la_saisie = ButDeLaSaisie::EnregistrerSous;
-                    self.saisie_sauvegarde = Some(String::new());
-                }
-                // Menu referme : la prochaine ouverture repart repliee.
-                self.section_menu = if menu_dessine { section_ouverte } else { None };
-                if let Some(nom) = partie_voulue {
-                    self.ouvrir_emplacement(nom);
-                }
-                if basculer_le_dessus {
-                    self.toujours_devant = !self.toujours_devant;
-                    // Le niveau est pose au changement de mode : on force la
-                    // reprise pour qu'il soit applique tout de suite.
-                    self.mode_applique = None;
-                }
-                if basculer_le_son {
-                    self.audio.enabled = !self.audio.enabled;
-                    if !self.audio.enabled {
-                        self.audio.silence_buzzer();
-                    }
-                    self.retenir_la_partie();
-                }
-                if let Some(indice) = point_voulu {
-                    self.revenir_au_point(indice);
-                }
-                if poser_un_point {
-                    self.poser_un_point();
-                }
-                if importer_un_point {
-                    self.importer_un_point();
-                }
-                if exporter_l_etat {
-                    self.exporter_l_etat();
-                }
-                if let Some(z) = zoom_voulu {
-                    self.zoom_jeu = z;
-                    self.retenir_la_partie();
-                    // La taille est posee au changement de mode : on force la
-                    // reprise pour qu'elle soit appliquee tout de suite.
-                    self.mode_applique = None;
-                }
-                if let Some(chemin) = console_voulue {
-                    self.load_firmware(chemin);
-                }
-                if let Some(langue) = langue_voulue {
-                    self.changer_langue(langue);
-                }
-                if deconnecter_uart {
-                    self.uart_bridge.disconnect();
-                }
-                if let Some(port) = port_uart_voulu {
-                    self.machine.periph.uart.vider_la_ligne();
-                    if let Err(e) = self.uart_bridge.connect(&port) {
-                        self.status_msg = Some(format!("UART : {e}"));
-                    }
-                }
-                if let Some(m) = mode_voulu {
-                    self.mode = m;
-                }
             });
     }
 }
@@ -3736,8 +2616,9 @@ impl eframe::App for TamagotchiApp {
         let _dt = (now - self.last_frame_time).as_secs_f32().min(0.1);
         self.last_frame_time = now;
 
-        // Auto repaint for 60 FPS emulator loop
-        ctx.request_repaint();
+        if self.recherche_cle.is_some() || self.recorder.is_some() || self.port_web.is_some() || self.uart_bridge.is_connected {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
 
         // 1. Entrees. Une touche tenue tient la broche basse aussi longtemps
         //    qu'elle reste enfoncee : c'est ce que le jeu attend pour son appui
@@ -3746,11 +2627,11 @@ impl eframe::App for TamagotchiApp {
         // La console ne doit rien entendre pendant qu'un menu ou un champ de
         // saisie est ouvert : taper un nom de partie appuyait sur A et sur C,
         // et derouler le menu du clic droit faisait tourner la molette.
-        let mut interface_occupee = ctx.wants_keyboard_input()
+        let mut interface_occupee = self.mode == Mode::Accueil || ctx.wants_keyboard_input()
             || self.machines_open
             || self.saisie_sauvegarde.is_some()
             || self.suppression_demandee.is_some()
-            || ctx.memory(|m| m.any_popup_open())
+            || egui::Popup::is_any_open(ctx)
             || !ctx.input(|i| i.focused);
         if interface_occupee {
             // Les broches tenues sont relachees : sans cela un bouton reste
@@ -3956,6 +2837,11 @@ impl eframe::App for TamagotchiApp {
             self.historique.suivre(&self.machine);
             // Les points de reprise, eux, sont horodates et ecrits sur le
             // disque : un par minute, elagues avec l'age.
+            if let Some(table) = self.table_scenes.as_ref().filter(|_| !self.machine.periph.display.my_lab) {
+                let mem = &self.machine.bus.sram;
+                let id = u16::from_le_bytes([mem.read_u8(0x1bf4),mem.read_u8(0x1bf5)]);
+                if let Some(nom) = table.nom(id) { self.reprises.surveiller(nom, table); }
+            }
             self.reprises.suivre(&self.machine);
             // Sans cela l'interface ne se redessine qu'aux evenements, et
             // l'animation de la console s'arrete des qu'on lache la souris.
@@ -4044,686 +2930,15 @@ impl eframe::App for TamagotchiApp {
         self.dessiner_machines(ctx);
         self.dessiner_la_saisie(ctx);
         self.dessiner_la_suppression(ctx);
-        match self.mode {
-            Mode::Accueil => {
-                self.dessiner_accueil(ctx);
-                return;
-            }
-            Mode::Jeu => {
-                self.dessiner_jeu(ctx);
-                return;
-            }
-            Mode::Inspection => {}
+        if self.mode==Mode::Jeu {
+            self.dessiner_jeu(ctx);
+            return;
         }
-
-        // Une seule verification automatique a l'ouverture des reglages, sans
-        // boucle ni polling. Le bouton de la barre permet de relancer a la main.
-        {
-            let ctx_repaint = ctx.clone();
-            self.maj
-                .verifier_si_jamais(move || ctx_repaint.request_repaint());
+        if self.mode==Mode::Inspection{
+            let repaint=ctx.clone();
+            self.maj.verifier_si_jamais(move||repaint.request_repaint());
         }
-
-        // 3. Top Status & Menu Bar
-        TopBottomPanel::top("top_panel").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Capybara").strong());
-
-                ui.separator();
-
-                if ui.button(self.i18n.choisir("Retour au jeu", "Back to game")).clicked() {
-                    self.mode = Mode::Jeu;
-                }
-                if ui.button(self.i18n.choisir("Ecran seul", "Screen only")).clicked() {
-                    self.screen_only = true;
-                    self.mode = Mode::Jeu;
-                    self.mode_applique = None;
-                }
-                if ui.button(self.i18n.choisir("Accueil", "Home")).clicked() {
-                    self.mode = Mode::Accueil;
-                }
-                self.menu_des_consoles(ui);
-                self.bouton_machines(ui);
-                ui.separator();
-                self.dessiner_langue(ui);
-                ui.separator();
-                crate::ui::aide::dessiner_indicateur_maj(ui, &self.i18n, &self.maj);
-                // Le son, la coque et l'inspecteur de flash sont partis dans
-                // les onglets qui les concernent. Entasses ici, ils poussaient
-                // la barre hors de l'ecran des que la fenetre n'etait pas en
-                // plein ecran, et rien ne laissait deviner ce qui manquait.
-            });
-        });
-
-        // 4. Panneau lateral : l'essentiel toujours, l'inspection sur demande.
-        {
-            SidePanel::right("debug_panel")
-                // Redimensionnable, et une largeur minimale qui tient sur un
-                // ecran d'ordinateur portable. A 420 le panneau imposait une
-                // fenetre si large qu'il fallait passer en plein ecran.
-                .resizable(true)
-                .min_width(300.0)
-                .default_width(460.0)
-                .show(ctx, |ui| {
-                    ui.add_space(4.0);
-                    // La barre d'onglets passe a la ligne quand le panneau est
-                    // etroit, au lieu de deborder hors de la vue.
-                    ui.horizontal_wrapped(|ui| {
-                        for (onglet, nom) in [
-                            (Onglet::Console, self.i18n.choisir("Console", "Console")),
-                            (Onglet::Uart, "UART"),
-                            (Onglet::Sauvegardes, self.i18n.choisir("Sauvegardes", "Saves")),
-                            (Onglet::Inspection, self.i18n.choisir("Avance", "Advanced")),
-                            (Onglet::Personnalisation, self.i18n.choisir("Personnalisation", "Appearance")),
-                            (Onglet::Aide, self.i18n.choisir("Aide", "Help")),
-                        ] {
-                            if ui.selectable_label(self.onglet == onglet, nom).clicked() {
-                                self.onglet = onglet;
-                            }
-                        }
-                    });
-                    ui.separator();
-
-                    // Tout le contenu defile. Sans cela le bas du panneau, les
-                    // points de reprise et les panneaux d'inspection, restait
-                    // hors d'atteinte des que la fenetre n'etait pas en plein
-                    // ecran, et aucune barre ne le laissait deviner.
-                    egui::ScrollArea::vertical()
-                        .id_salt("panneau_lateral")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-
-                    // L'habillage occupe plus de place que le panneau n'en a :
-                    // il a son onglet, et il defile.
-                    if self.onglet == Onglet::Personnalisation {
-                        egui::ScrollArea::vertical().id_salt("personnalisation").show(
-                            ui,
-                            |ui| {
-                                self.dessiner_l_habillage(ui, ctx);
-                                ui.add_space(12.0);
-                                ui.group(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(self.i18n.choisir("Fenetre", "Window"))
-                                            .strong(),
-                                    );
-                                    // Le reglage n'existait que dans le menu du
-                                    // clic droit, qui n'est pas l'endroit ou on
-                                    // pense a le chercher.
-                                    if ui
-                                        .checkbox(
-                                            &mut self.toujours_devant,
-                                            self.i18n.choisir(
-                                                "Rester au dessus des autres fenetres",
-                                                "Stay on top of other windows",
-                                            ),
-                                        )
-                                        .changed()
-                                    {
-                                        // Le niveau est pose au changement de
-                                        // mode : on force la reprise pour qu'il
-                                        // s'applique tout de suite.
-                                        self.mode_applique = None;
-                                        self.retenir_la_partie();
-                                    }
-                                    // L'etat est relu sur le systeme a chaque
-                                    // image : c'est lui qui fait foi, l'entree
-                                    // pouvant avoir ete retiree par ailleurs.
-                                    // Une case a cocher qui ment est pire que
-                                    // pas de case du tout.
-                                    if ui
-                                        .checkbox(
-                                            &mut self.fond_transparent,
-                                            self.i18n.choisir(
-                                                "Fond transparent en mode jeu",
-                                                "Transparent background in game mode",
-                                            ),
-                                        )
-                                        .on_hover_text(self.i18n.choisir(
-                                            "Decoupe la console sur le bureau. Si votre carte graphique refuse la transparence, vous voyez un carre noir : decochez.",
-                                            "Cuts the console out on the desktop. If your graphics card refuses transparency you get a black square: uncheck this.",
-                                        ))
-                                        .changed()
-                                    {
-                                        self.mode_applique = None;
-                                        self.retenir_la_partie();
-                                    }
-                                    // Le repli n'existe que sous Windows :
-                                    // macOS compose la transparence sans faute,
-                                    // et X ne connait pas ce decoupage la.
-                                    #[cfg(target_os = "windows")]
-                                    if ui
-                                        .checkbox(
-                                            &mut self.couleur_cle_active,
-                                            self.i18n.choisir(
-                                                "Decouper la fenetre a la forme de la coque",
-                                                "Cut the window to the shape of the shell",
-                                            ),
-                                        )
-                                        .on_hover_text(self.i18n.choisir(
-                                            "A cocher si un carre noir entoure la console en mode jeu. Certaines cartes graphiques refusent de composer une transparence, et aucune demande du programme n'y change rien : le systeme decoupe alors la fenetre lui meme. C'est un contournement et non une reparation, le contour devient net au lieu d'etre fondu, mais il marche partout.",
-                                            "Tick this if a black square surrounds the console in game mode. Some graphics cards refuse to compose transparency, and nothing the program asks will change that: the system then cuts the window itself. It is a workaround rather than a repair, the outline becomes crisp instead of faded, but it works everywhere.",
-                                        ))
-                                        .changed()
-                                    {
-                                        self.retenir_la_partie();
-                                    }
-                                    let mut au_demarrage =
-                                        crate::demarrage::actif();
-                                    if ui
-                                        .checkbox(
-                                            &mut au_demarrage,
-                                            self.i18n.choisir(
-                                                "Demarrer avec le systeme",
-                                                "Start with the system",
-                                            ),
-                                        )
-                                        .on_hover_text(self.i18n.choisir(
-                                            "Ouvre Capybara a l'ouverture de votre session. Desactive par defaut.",
-                                            "Opens Capybara when you log in. Off by default.",
-                                        ))
-                                        .changed()
-                                    {
-                                        if let Err(e) =
-                                            crate::demarrage::regler(au_demarrage)
-                                        {
-                                            self.status_msg = Some(format!(
-                                                "{} : {}",
-                                                self.i18n.choisir(
-                                                    "Demarrage automatique impossible",
-                                                    "Could not set autostart",
-                                                ),
-                                                e
-                                            ));
-                                        }
-                                    }
-                                });
-                                ui.add_space(12.0);
-                                if crate::ui::touches_panel::dessiner(
-                                    ui,
-                                    &mut self.touches,
-                                    &mut self.souris,
-                                    &mut self.capture_touche,
-                                    &self.i18n,
-                                ) {
-                                    self.retenir_la_partie();
-                                }
-                                ui.add_space(12.0);
-                            },
-                        );
-                        return;
-                    }
-
-                    if self.onglet == Onglet::Aide {
-                        crate::ui::aide::dessiner(ui, &self.i18n, &self.maj);
-                        return;
-                    }
-
-                    // Chaque onglet sort par un retour anticipe : le contenu
-                    // reste ecrit a la suite, et un seul bloc s'execute.
-                    if self.onglet == Onglet::Console {
-
-                    // Firmware File Loader Box
-                    ui.group(|ui| {
-                        ui.label(egui::RichText::new(self.i18n.choisir("Firmware / Dump de flash (.bin) :", "Firmware / Flash dump (.bin):")).strong());
-                        ui.horizontal(|ui| {
-                            if ui.button(egui::RichText::new(self.i18n.choisir("📂 Parcourir...", "📂 Browse...")).strong()).clicked() {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("Firmware Binary (*.bin, *.rom, *.hex, *.elf)", &["bin", "rom", "hex", "elf", "raw", "dump"])
-                                    .set_title(self.i18n.choisir("Selectionner un dump de firmware", "Select a firmware dump"))
-                                    .pick_file()
-                                {
-                                    self.load_firmware(path.clone());
-                                }
-                            }
-
-                            ui.text_edit_singleline(&mut self.load_path_input);
-                            if ui.button(self.i18n.choisir("Charger", "Load")).clicked() && !self.load_path_input.is_empty() {
-                                self.load_firmware(std::path::PathBuf::from(self.load_path_input.clone()));
-                            }
-                        });
-                        ui.add_space(4.0);
-                        self.dessiner_la_cle(ui);
-                        ui.label(egui::RichText::new(self.message_etat()).small().color(egui::Color32::from_rgb(255, 230, 80)));
-                    });
-
-                    } // fin du chargement du dump, onglet Console
-
-                    // La sauvegarde de la console rejoint les points de reprise
-                    // dans son onglet : les deux parlent de ce qui survit a
-                    // l'extinction, meme si l'une est la flash du jeu et
-                    // l'autre un instantane de mise au point.
-                    if self.onglet == Onglet::Sauvegardes {
-
-                    // Sauvegarde de la console. Elle n'a rien a voir avec les
-                    // instantanes : ici on ne garde que ce que le jeu a ecrit
-                    // dans sa flash, sa vraie memoire, et elle survit a
-                    // l'extinction de l'ordinateur.
-                    ui.group(|ui| {
-                        ui.label(egui::RichText::new(self.i18n.choisir("Sauvegarde de la console :", "Console save:")).strong());
-                        let suivie = self.machine.sauvegarde_active.is_some();
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("emplacement_sauvegarde")
-                                .selected_text(if self.emplacement_choisi.is_empty() {
-                                    self.i18n.choisir("aucune", "none").to_string()
-                                } else {
-                                    self.emplacement_choisi.clone()
-                                })
-                                .show_ui(ui, |ui| {
-                                    for nom in self.emplacements.clone() {
-                                        if ui
-                                            .selectable_label(self.emplacement_choisi == nom, &nom)
-                                            .clicked()
-                                        {
-                                            self.ouvrir_emplacement(nom.clone());
-                                        }
-                                    }
-                                });
-                            if ui
-                                .button(self.i18n.choisir("Nouvelle partie", "New game"))
-                                .on_hover_text(self.i18n.choisir(
-                                    "Demande un nom, puis repart de zero. La partie en cours reste intacte.",
-                                    "Asks for a name, then starts over. The current game is left untouched.",
-                                ))
-                                .clicked()
-                            {
-                                // Une partie neuve va quelque part. Repartir du
-                                // dump sans emplacement laissait la console
-                                // tourner sans rien qui l'enregistre, et il
-                                // fallait deviner qu'il fallait en creer un.
-                                let propose = self.nom_de_partie_libre();
-                                self.but_de_la_saisie = ButDeLaSaisie::PartieNeuve;
-                                self.saisie_sauvegarde = Some(propose);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            let choisie = !self.emplacement_choisi.is_empty();
-                            if ui
-                                .add_enabled(
-                                    choisie,
-                                    egui::Button::new(
-                                        egui::RichText::new(self.i18n.choisir(
-                                            "Supprimer cette sauvegarde",
-                                            "Delete this save",
-                                        ))
-                                        .color(egui::Color32::from_rgb(240, 140, 130)),
-                                    ),
-                                )
-                                .on_hover_text(self.i18n.choisir(
-                                    "Efface la partie et tous ses points de reprise",
-                                    "Erases the game and all its recovery points",
-                                ))
-                                .clicked()
-                            {
-                                self.suppression_demandee = Some(self.emplacement_choisi.clone());
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(self.i18n.choisir("Nouvel emplacement :", "New slot:"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.nouvel_emplacement)
-                                    .desired_width(120.0),
-                            );
-                            if ui.button(self.i18n.choisir("Creer", "Create")).clicked() {
-                                let nom: String = self
-                                    .nouvel_emplacement
-                                    .trim()
-                                    .chars()
-                                    .filter(|c| {
-                                        c.is_ascii_alphanumeric() || *c == '-' || *c == '_'
-                                    })
-                                    .collect();
-                                if !nom.is_empty() {
-                                    self.creer_emplacement_depuis_partie_courante(nom);
-                                    self.nouvel_emplacement.clear();
-                                }
-                            }
-                        });
-                        ui.label(
-                            egui::RichText::new(if suivie {
-                                match &self.machine.sauvegarde_active {
-                                    Some(c) => format!("{} {}", self.i18n.choisir("Enregistree dans", "Saved in"), c.display()),
-                                    None => String::new(),
-                                }
-                            } else {
-                                self.i18n.choisir("Partie non enregistree", "Unsaved game").to_string()
-                            })
-                            .small(),
-                        );
-                    });
-
-                        ui.separator();
-                        ui.group(|ui| {
-                            self.dessiner_les_reprises(ui);
-                        });
-                        return;
-                    } // fin de l'onglet Sauvegardes
-
-                    if self.onglet == Onglet::Console {
-                    ui.label(format!("LCD {}", self.lcd_resolution()));
-                    if self.machine.periph.display.my_lab {
-                        ui.group(|ui| self.my_lab_sd_controls(ui));
-                    }
-                    ui.separator();
-                    ui.group(|ui| {
-                        ui.label(egui::RichText::new(self.i18n.choisir("Captures", "Capture")).strong());
-                        self.dessiner_captures(ui);
-                        ui.label(self.i18n.choisir("PNG et GIF sans son ; MP4 avec le son du jeu.", "PNG screenshots, silent GIF animation, MP4 with game audio."));
-                    });
-
-                    // Vitesse, son et serveur : tout ce qui sert a jouer, au
-                    // meme endroit. Le son etait dans la barre du haut, loin de
-                    // la vitesse alors que les deux reglent la meme chose, la
-                    // facon dont la console se rend.
-                    ui.group(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(self.i18n.choisir("Son :", "Sound:")).strong());
-                            if ui
-                                .selectable_label(
-                                    self.audio.enabled,
-                                    if self.audio.enabled {
-                                        self.i18n.choisir("actif", "on")
-                                    } else {
-                                        self.i18n.choisir("coupe", "off")
-                                    },
-                                )
-                                .clicked()
-                            {
-                                self.audio.enabled = !self.audio.enabled;
-                            }
-                            ui.add(
-                                egui::Slider::new(&mut self.audio.volume, 0.0..=1.0)
-                                    .show_value(false)
-                                    .text(self.i18n.choisir("volume", "volume")),
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(self.i18n.choisir("Hauteur :", "Pitch:")).strong());
-                            for (nom, h) in [("/2", 0.5_f32), ("x1", 1.0), ("x2", 2.0), ("x4", 4.0)]
-                            {
-                                if ui
-                                    .selectable_label((self.audio.hauteur - h).abs() < 0.01, nom)
-                                    .clicked()
-                                {
-                                    self.audio.hauteur = h;
-                                }
-                            }
-                        });
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(self.i18n.choisir("Vitesse :", "Speed:")).strong());
-                            // Les multiples au dela du temps reel servent a la
-                            // verification d'un firmware, pas au jeu. Ils ne
-                            // promettent rien : le diagnostic affiche la
-                            // vitesse atteinte, qui plafonne au debit reel du
-                            // coeur sur la machine. Une heure de console peut
-                            // donc prendre quinze minutes, ou rester a une
-                            // heure si l'hote ne suit pas.
-                            let choix: [(std::borrow::Cow<'_, str>, f32); 5] = [
-                                (self.i18n.choisir("Pause", "Pause").into(), 0.0_f32),
-                                ("x0.5".into(), 0.5),
-                                (self.i18n.choisir("Temps reel", "Real time").into(), 1.0),
-                                ("x2".into(), 2.0),
-                                ("x4".into(), 4.0),
-                            ];
-                            for (nom, v) in choix {
-                                let choisi = (self.vitesse - v).abs() < 0.01;
-                                if ui.selectable_label(choisi, nom).clicked() {
-                                    self.vitesse = v;
-                                    self.ancre_allure = None;
-                                }
-                            }
-                            // Ces deux la sont des outils de mise au point, pas
-                            // des fonctions de jeu. Leurs anciens noms,
-                            // « revenir en arriere » et « rejouer depuis le
-                            // debut », se confondaient avec les points de
-                            // reprise, qui eux ramenent la console a une heure.
-                            if ui
-                                .button(self.i18n.choisir("Annuler les 2 dernieres secondes", "Undo the last 2 seconds"))
-                                .on_hover_text(
-                                    self.i18n.choisir(
-                                        "Filet de mise au point : revient a l'instantane automatique precedent, pris toutes les deux secondes d'emulation. Pour remonter plus loin, servez vous des points de reprise.",
-                                        "Debugging net: goes back to the previous automatic snapshot, taken every two seconds of emulation. To rewind further, use the recovery points.",
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                self.reculer();
-                            }
-                            if ui
-                                .button(self.i18n.choisir("Rallumer la console", "Restart console"))
-                                .on_hover_text(
-                                    self.i18n.choisir(
-                                        "Recharge le dump et remet la console a son demarrage. La partie sauvegardee n'est pas touchee : elle est relue et le jeu reprend ou il en etait.",
-                                        "Reloads the dump and returns the console to its startup. The saved game is untouched: it is read back and play resumes where it was.",
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                let chemin = self.load_path_input.clone();
-                                if !chemin.is_empty() {
-                                    self.load_firmware(std::path::PathBuf::from(chemin));
-                                }
-                            }
-                        });
-                        // La sauvegarde et le chargement d'un etat vivaient aussi
-                        // ici. Ils faisaient double emploi avec les points de
-                        // reprise, qui les portent tous les deux et gardent en
-                        // plus ce qui est importe.
-                        ui.label(
-                            egui::RichText::new(format!(
-                                        "{} {}",
-                                        self.historique.len(),
-                                        self.i18n.choisir("instantanes automatiques", "automatic snapshots")
-                            ))
-                            .small(),
-                        );
-                        match self.port_web {
-                            Some(port) => {
-                                ui.horizontal(|ui| {
-                                    let adresse = format!("http://127.0.0.1:{}/", port);
-                                    ui.hyperlink_to(
-                                        egui::RichText::new(&adresse)
-                                            .small()
-                                            .color(egui::Color32::from_rgb(140, 220, 160)),
-                                        &adresse,
-                                    );
-                                    if ui.small_button(self.i18n.choisir("Arreter", "Stop")).clicked() {
-                                        if let Some(temoin) = self.serveur_actif.take() {
-                                            temoin.store(
-                                                false,
-                                                std::sync::atomic::Ordering::Relaxed,
-                                            );
-                                        }
-                                        self.port_web = None;
-                                    }
-                                });
-                            }
-                            None => {
-                                // Eteint par defaut : il ne sert qu'a suivre
-                                // l'emulation depuis un navigateur, et il coute
-                                // une copie d'ecran a chaque image.
-                                if ui.button(self.i18n.choisir("Demarrer le serveur local", "Start local server")).clicked() {
-                                    match crate::web::demarrer(
-                                        std::sync::Arc::clone(&self.partage),
-                                        if self.machine_profile.is_some() { 0 } else { 7340 },
-                                    ) {
-                                        Ok((port, temoin)) => {
-                                            self.port_web = Some(port);
-                                            self.serveur_actif = Some(temoin);
-                                            self.publier();
-                                        }
-                                        Err(e) => {
-                                            self.status_msg = Some(format!(
-                                                "{} : {}",
-                                                self.i18n
-                                                    .choisir("Serveur local", "Local server"),
-                                                e
-                                            ));
-                                        }
-                                    }
-                                }
-                                ui.label(
-                                    egui::RichText::new(
-                                        self.i18n.choisir(
-                                            "Suivi dans le navigateur, eteint. Une fois allume, il le reste jusqu'a la fermeture.",
-                                            "Browser remote is off. Once started, it stays active until the application closes.",
-                                        ),
-                                    )
-                                    .small(),
-                                );
-                            }
-                        }
-                        ui.label(
-                            egui::RichText::new(
-                                self.i18n.choisir(
-                                    "Clavier : A ou Fleche gauche, B ou Espace, C ou Fleche droite, Entree pour l'appui de molette, Fleche haut et Fleche bas pour la tourner. Les touches tenues se combinent : molette plus B ouvre le menu special, A plus C reinitialise.",
-                                    "Keyboard: A or Left, B or Space, C or Right, Enter presses the wheel, Up and Down rotate it. Held keys combine: wheel plus B opens the special menu, A plus C resets.",
-                                ),
-                            )
-                            .small(),
-                        );
-
-                    });
-                    return;
-                    } // fin de l'onglet Console
-
-                    if self.onglet == Onglet::Uart {
-                        ConsolePanel::render(
-                            ui,
-                            &mut self.machine.periph.uart,
-                            &mut self.uart_bridge,
-                            self.machine.trace_refus.as_ref(),
-                            &self.i18n,
-                        );
-                        return;
-                    }
-
-                    // Le diagnostic sert a rapporter un blocage : sa place est
-                    // avec les registres et la memoire, pas avec les commandes
-                    // de jeu. L'inspecteur de flash le suit, pour la meme
-                    // raison.
-                    if self.onglet == Onglet::Inspection {
-                    ui.group(|ui| {
-                        if ui.button(self.i18n.choisir("💾 Inspecteur Flash", "💾 Flash inspector")).clicked() {
-                            self.active_modal = ActiveModal::FlashInspector;
-                        }
-                        let rapport = self.diagnostic();
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(self.i18n.choisir("Diagnostic", "Diagnostic")).strong());
-                            if ui.button(self.i18n.choisir("Copier", "Copy")).clicked() {
-                                ui.output_mut(|o| o.copied_text = rapport.clone());
-                                self.status_msg = Some(
-                                    self.i18n
-                                        .choisir(
-                                            "Diagnostic copie dans le presse-papiers.",
-                                            "Diagnostic copied to the clipboard.",
-                                        )
-                                        .to_string(),
-                                );
-                            }
-                        });
-                        egui::ScrollArea::vertical()
-                            .max_height(170.0)
-                            .id_salt("diagnostic")
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(&rapport).monospace().small())
-                                        .wrap(),
-                                );
-                            });
-                    });
-
-                    } // fin du diagnostic, onglet Inspection
-
-                    // Les panneaux qui suivent, registres, memoire et
-                    // desassemblage, coutent plus cher a dessiner que
-                    // l'emulation n'en gagne a tourner. Leur onglet suffit a ne
-                    // les payer que quand on les regarde, et le debit affiche
-                    // dit tout de suite ce qu'ils prennent.
-                    if self.onglet != Onglet::Inspection {
-                        return;
-                    }
-
-                    // CPU Registers Inspector
-                    CpuPanel::render(
-                        ui,
-                        &self.machine.cpu.regs,
-                        self.machine.cpu.cycles,
-                        self.machine.is_running,
-                        &self.i18n,
-                    );
-
-                    ui.separator();
-
-                    // Disassembly Stream
-                    let instructions = self.machine.get_disassembly_at(self.disasm_view_addr, 12);
-                    let current_pc = self.machine.cpu.regs.pc;
-                    let is_running_ref = &mut self.machine.is_running;
-                    let view_addr_ref = &mut self.disasm_view_addr;
-
-                    let mut step_requested = false;
-                    let mut reset_requested = false;
-                    let mut new_pc_target = None;
-                    DisasmPanel::render(
-                        ui,
-                        &instructions,
-                        current_pc,
-                        is_running_ref,
-                        view_addr_ref,
-                        || {
-                            step_requested = true;
-                        },
-                        || {
-                            reset_requested = true;
-                        },
-                        |target| {
-                            new_pc_target = Some(target);
-                        },
-                        &self.i18n,
-                    );
-
-                    if let Some(target) = new_pc_target {
-                        self.machine.cpu.regs.pc = target & !1;
-                        self.disasm_view_addr = target & !1;
-                    }
-                    if step_requested {
-                        self.machine.step();
-                        self.disasm_view_addr = self.machine.cpu.regs.pc;
-                    }
-                    if reset_requested {
-                        self.machine.reset();
-                        self.disasm_view_addr = self.machine.cpu.regs.pc;
-                    }
-
-                    ui.separator();
-
-                    // Hex Memory Viewer
-                    MemoryPanel::render(
-                        ui,
-                        &mut self.machine.bus,
-                        &mut self.machine.periph,
-                        &self.machine.cpu.nvic,
-                        &mut self.hex_base_addr,
-                        &self.i18n,
-                    );
-
-                        });
-                });
-        }
-
-        // 5. Central Virtual Device Display & Controls
-        CentralPanel::default().show(ctx, |ui| {
-            let available_rect = ui.available_rect_before_wrap();
-
-            self.rafraichir_la_texture(ctx);
-            if self.lcd_only() {
-                let screen = ui.allocate_rect(available_rect, egui::Sense::click_and_drag());
-                self.dessiner_ecran_seul(ctx, ui, available_rect, &screen);
-            } else {
-                self.dessiner_la_console(ctx, ui, available_rect);
-            }
-        });
-
+        self.bureau(ctx);
         // 6. Modals
         GuiWidgets::render_flash_inspector_modal(
             ctx,
@@ -4756,3 +2971,8 @@ mod horloge;
 
 
 mod illustrations;
+
+mod bureau;
+mod couches;
+mod outils;
+mod parties;

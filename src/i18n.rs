@@ -188,22 +188,30 @@ pub fn installer_police_cjk(ctx: &egui::Context) -> bool {
         }
     }
 
+    let mut polices = egui::FontDefinitions::default();
+    polices.font_data.insert("nunito".into(),egui::FontData::from_static(include_bytes!("../assets/fonts/Nunito-550.ttf")).into());
+    polices.font_data.insert("nunito-bold".into(),egui::FontData::from_static(include_bytes!("../assets/fonts/Nunito-800.ttf")).into());
+    polices.families.entry(egui::FontFamily::Proportional).or_default().insert(0,"nunito".into());
+    let mut titres=polices.families[&egui::FontFamily::Proportional].clone();
+    titres.insert(0,"nunito-bold".into());
+    polices.families.insert(egui::FontFamily::Name("titre".into()),titres);
     for chemin in candidats {
         let Ok(octets) = std::fs::read(&chemin) else { continue };
         if !ressemble_a_une_police(&octets) {
             continue;
         }
-        let mut polices = egui::FontDefinitions::default();
+
         polices
             .font_data
             .insert("cjk".to_owned(), egui::FontData::from_owned(octets).into());
-        for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        for famille in [egui::FontFamily::Proportional, egui::FontFamily::Monospace,egui::FontFamily::Name("titre".into())] {
             polices.families.entry(famille).or_default().push("cjk".to_owned());
         }
         ctx.set_fonts(polices);
         log::info!("police CJK : {}", chemin.display());
         return true;
     }
+    ctx.set_fonts(polices);
     log::warn!("aucune police CJK trouvee, le chinois s'affichera mal");
     false
 }

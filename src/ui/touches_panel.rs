@@ -21,14 +21,11 @@ pub fn dessiner(
 ) -> bool {
     let mut change = false;
     ui.group(|ui| {
-        ui.label(RichText::new(i18n.choisir("Commandes clavier", "Keyboard controls")).strong());
+        ui.label(RichText::new(i18n.t("prefs.keyboard")).strong());
         ui.label(
-            RichText::new(i18n.choisir(
-                "Plusieurs touches par commande. Cliquez sur une touche pour la retirer. Tenir deux boutons ensemble fonctionne, c'est ainsi qu'on ranime le personnage.",
-                "Several keys per control. Click a key to remove it. Holding two buttons together works, which is how you revive the character.",
-            ))
+            RichText::new(i18n.t("prefs.controls1"))
             .small()
-            .color(Color32::GRAY),
+            .color(Color32::from_rgb(99, 91, 128)),
         );
         ui.add_space(4.0);
 
@@ -71,7 +68,7 @@ pub fn dessiner(
                     *capture = if en_attente { None } else { Some(commande) };
                 }
                 if ui
-                    .small_button(i18n.choisir("Par defaut", "Reset"))
+                    .small_button(i18n.t("prefs.default"))
                     .clicked()
                 {
                     touches.reinitialiser(commande);
@@ -83,14 +80,11 @@ pub fn dessiner(
 
     ui.add_space(8.0);
     ui.group(|ui| {
-        ui.label(RichText::new(i18n.choisir("Souris sur l'ecran", "Mouse on the screen")).strong());
+        ui.label(RichText::new(i18n.t("prefs.mouse")).strong());
         ui.label(
-            RichText::new(i18n.choisir(
-                "Cliquer n'importe ou sur l'ecran declenche une commande, sans avoir a viser les petits boutons.",
-                "Clicking anywhere on the screen triggers a control, with no need to aim at the small buttons.",
-            ))
+            RichText::new(i18n.t("prefs.controls2"))
             .small()
-            .color(Color32::GRAY),
+            .color(Color32::from_rgb(99, 91, 128)),
         );
         for (titre_fr, titre_en, champ) in [
             ("Clic gauche", "Left click", 0usize),

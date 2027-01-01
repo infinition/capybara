@@ -31,6 +31,8 @@ pub struct PointDeReprise {
     pub fichier: String,
     #[serde(default)]
     pub scene: Option<u16>,
+    #[serde(default)]
+    pub protege: bool,
 }
 
 impl PointDeReprise {
@@ -100,6 +102,7 @@ pub struct Journal {
     dossier: Option<PathBuf>,
     points: Vec<PointDeReprise>,
     derniere_prise: Option<std::time::Instant>,
+    deces: bool,
 }
 
 /// Ecart entre deux prises.
@@ -140,7 +143,7 @@ fn pas_minimal() -> Duration {
 
 impl Default for Journal {
     fn default() -> Self {
-        Self { dossier: None, points: Vec::new(), derniere_prise: None }
+        Self { deces: false, dossier: None, points: Vec::new(), derniere_prise: None }
     }
 }
 
@@ -156,15 +159,57 @@ impl Journal {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        self.deces = dossier.join("deces").is_file();
         self.points = points
             .into_iter()
-            .filter(|p| dossier.join(&p.fichier).is_file())
+            .filter(|p| Path::new(&p.fichier).file_name().and_then(|n| n.to_str()) == Some(&p.fichier) && dossier.join(&p.fichier).is_file())
             .collect();
         self.points.sort_by_key(|p| p.quand);
         self.dossier = Some(dossier);
         // Le compteur repart : on ne veut pas d'une prise immediate au
         // chargement, la console vient a peine de reprendre.
         self.derniere_prise = Some(std::time::Instant::now());
+    }
+
+    pub fn deces(&self) -> bool { self.deces }
+
+    pub fn reprendre(&mut self) {
+        if let Some(dir) = &self.dossier {
+            let _ = std::fs::remove_file(dir.join("deces"));
+        }
+        self.deces = false;
+        self.derniere_prise = Some(std::time::Instant::now());
+    }
+
+    /// Les événements sont résolus par nom, les indices changent selon l'édition.
+    pub fn surveiller(&mut self, scene: &str, table: &super::scenes::TableScenes) {
+        if self.deces {
+            if matches!(scene, "EVENT_BIRTH" | "EVENT_RESCUE" | "EVENT_EVOLUTION" | "EVENT_TO_WAKE") {
+                self.reprendre();
+            }
+            return;
+        }
+        if !matches!(scene, "EVENT_DYING" | "EVENT_DEAD") { return; }
+        let Some(dir) = &self.dossier else {return;};
+        let candidat = self.points.iter_mut().rev().find(|p| {
+            !p.fichier.starts_with("importe-")
+                && !matches!(p.scene.and_then(|id| table.nom(id)), Some("EVENT_DYING"|"EVENT_DEAD"|"VIEWER_GHOST"))
+        });
+        if let Some(point)=candidat.filter(|p|!p.protege) {
+            point.protege=true;
+            self.ecrire_index(dir);
+        }
+        if scene=="EVENT_DEAD" {
+            self.deces=true;
+            let _=std::fs::write(dir.join("deces"), []);
+        }
+    }
+
+    pub fn proteger(&mut self, indice: usize) {
+        if let (Some(dir),Some(p))=(&self.dossier,self.points.get_mut(indice)) {
+            p.protege=true;
+            self.ecrire_index(dir);
+        }
     }
 
     /// Ferme le journal, sans rien effacer sur le disque.
@@ -191,7 +236,7 @@ impl Journal {
         let Some(dossier) = self.dossier.clone() else {
             return;
         };
-        if !machine.is_running {
+        if self.deces || !machine.is_running {
             return;
         }
         let maintenant = std::time::Instant::now();
@@ -209,7 +254,7 @@ impl Journal {
             return;
         }
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
         self.elaguer(&dossier);
         self.ecrire_index(&dossier);
     }
@@ -229,7 +274,7 @@ impl Journal {
             return false;
         }
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
         self.derniere_prise = Some(std::time::Instant::now());
         self.ecrire_index(&dossier);
         true
@@ -252,7 +297,7 @@ impl Journal {
         let fichier = format!("importe-{}.tamastate", quand.format("%Y%m%d-%H%M%S"));
         std::fs::copy(source, dossier.join(&fichier)).map_err(|e| e.to_string())?;
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
         self.points.sort_by_key(|p| p.quand);
         self.ecrire_index(&dossier);
         Ok(())
@@ -276,7 +321,7 @@ impl Journal {
         let Some(dossier) = self.dossier.clone() else {
             return;
         };
-        if indice >= self.points.len() {
+        if indice >= self.points.len() || self.points[indice].protege {
             return;
         }
         let point = self.points.remove(indice);
@@ -289,7 +334,7 @@ impl Journal {
         let garder = a_garder(&self.points, Local::now());
         let mut gardes = Vec::with_capacity(self.points.len());
         for (point, garde) in self.points.drain(..).zip(garder) {
-            if garde {
+            if garde || point.protege {
                 gardes.push(point);
             } else {
                 retirer(dossier, &point.fichier);
@@ -300,7 +345,10 @@ impl Journal {
 
     fn ecrire_index(&self, dossier: &Path) {
         if let Ok(texte) = serde_json::to_string_pretty(&self.points) {
-            let _ = std::fs::write(dossier.join("index.json"), texte);
+            let tmp=dossier.join("index.tmp");
+            if std::fs::write(&tmp, texte).is_ok() {
+                let _ = std::fs::rename(tmp,dossier.join("index.json"));
+            }
         }
     }
 }
@@ -352,7 +400,7 @@ mod tests {
     use chrono::TimeZone;
 
     fn point(quand: DateTime<Local>) -> PointDeReprise {
-        PointDeReprise { quand, scene: None, cycles: 0, fichier: String::new() }
+        PointDeReprise { protege: false, quand, scene: None, cycles: 0, fichier: String::new() }
     }
 
     /// Fait tourner le journal comme `suivre` : un point par minute, elague a
@@ -400,7 +448,7 @@ mod tests {
     }
 }
 
-fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
+pub fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
     let d = &etat.periph.display;
     if d.is_enabled {
         if let Ok(frame) = crate::capture::CaptureFrame::from_rgb565(

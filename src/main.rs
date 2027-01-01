@@ -52,7 +52,7 @@ fn main() -> eframe::Result<()> {
     };
     let title = profile.as_ref().map_or_else(|| "Capybara".to_owned(), |name| format!("Capybara · {name}"));
     let mut fenetre = egui::ViewportBuilder::default()
-        .with_inner_size([560.0, 600.0])
+        .with_inner_size([1060.0, 740.0])
         .with_min_inner_size([300.0, 380.0])
         .with_title(title)
         .with_close_button(true)
