@@ -1682,18 +1682,36 @@ impl TamagotchiApp {
     /// Relit le papier de la console courante et en refait la texture.
     fn recharger_le_papier(&mut self, ctx: &Context) {
         self.art.relire();
-        self.espace.avant=None;
+        self.espace.avant = None;
         self.art.choix = None;
         self.fond = crate::gui::fond::Habillage::default();
         self.fond_texture = None;
         self.chapeau_texture = None;
         self.coque_texture = None;
         let Some(dossier) = self.dossier_du_papier() else {
+            let defaut = crate::app::illustrations::id_pour_coque(
+                self.shell_color,
+                self.machine.periph.display.my_lab,
+            );
+            self.art.charger(ctx, defaut);
             return;
         };
         self.fond = crate::gui::fond::Habillage::lire(&dossier);
-        self.art.charger(ctx, &self.fond.illustration);
-        if let Some(c) = ShellColor::TOUTES.into_iter().find(|c| c.nom()==self.fond.modele) {self.shell_color=c;}
+        if let Some(c) = ShellColor::TOUTES
+            .into_iter()
+            .find(|c| c.nom() == self.fond.modele)
+        {
+            self.shell_color = c;
+        }
+        let my_lab = self.machine.periph.display.my_lab;
+        if let Some(id) = self.fond.illustration_effective(self.machine.edition, my_lab) {
+            if !self.art.charger(ctx, &id) {
+                let defaut = crate::app::illustrations::id_par_defaut(self.machine.edition, my_lab);
+                self.art.charger(ctx, defaut);
+            }
+        } else {
+            self.art.choix = None;
+        }
         self.espace.avant = None;
         self.recomposer_les_papiers(ctx);
     }
@@ -1714,13 +1732,23 @@ impl TamagotchiApp {
             fond::charger_image(&dossier.join(nom)).ok()
         };
         let masque = charger(&self.fond.masque);
+        let masque_faceplate = self
+            .art
+            .choix
+            .as_ref()
+            .and_then(|(_, ill)| ill.animee.as_ref())
+            .and_then(|a| a.faceplate_masque.clone());
 
         self.fond_texture = charger(&self.fond.fichier).map(|papier| {
-            let image = fond::composer(
-                &papier,
-                &self.fond.papier,
-                masque.as_ref().map(|m| (m, &self.fond.masque_cadrage)),
-            );
+            let image = if let Some(ref mask_alpha) = masque_faceplate {
+                fond::composer_avec_masque_alpha(&papier, &self.fond.papier, mask_alpha)
+            } else {
+                fond::composer(
+                    &papier,
+                    &self.fond.papier,
+                    masque.as_ref().map(|m| (m, &self.fond.masque_cadrage)),
+                )
+            };
             ctx.load_texture("papier_coque", image, egui::TextureOptions::LINEAR)
         });
 

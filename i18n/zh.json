@@ -290,5 +290,12 @@
   "moniteur.zoom_out": "缩小主机",
   "moniteur.screen_only": "仅显示屏幕",
   "moniteur.show_shell": "显示完整外壳",
-  "moniteur.lcd": "屏幕"
+  "moniteur.lcd": "屏幕",
+  "look.faceplate": "面板（屏幕周围）",
+  "look.faceplate_hint": "用您自己的 PNG 图片替换屏幕周围的面板图案。下载模板即可在 Photoshop、GIMP 或 Procreate 中按精确尺寸绘制。",
+  "look.template_dl": "下载 PNG 模板...",
+  "look.template_saved": "面板模板已保存：{path}",
+  "look.imported": "已导入的 PNG",
+  "look.builtin": "内置外壳",
+  "look.classic_hint": "如需自定义所有颜色、图层、按键和立体感，请切换到经典外壳。"
 }

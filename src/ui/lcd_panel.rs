@@ -84,7 +84,7 @@ fn contour_oeuf(centre: Pos2, largeur: f32, hauteur: f32, cotes: usize) -> Vec<P
     (0..cotes)
         .map(|i| {
             let t = i as f32 / cotes as f32 * std::f32::consts::TAU;
-            let resserrement = 1.0 - 0.16 * t.cos();
+            let resserrement = 1.0 - 0.135 * t.cos();
             pos2(
                 centre.x + largeur * 0.5 * t.sin() * resserrement,
                 centre.y - hauteur * 0.5 * t.cos(),
@@ -123,68 +123,47 @@ fn contour_rectangle_arrondi(rect: Rect, rayon: f32, pas: usize) -> Vec<Pos2> {
 /// Decoupe de la fenetre transparente qui entoure l'ecran, en morceaux
 /// convexes a superposer.
 ///
-/// La forme de la console n'est ni un rectangle ni un octogone : le haut est
-/// droit et plus etroit que le reste, les flancs avancent a mi hauteur, et le
-/// bas se resserre sur une pointe. Elle est donc concave, ce qu'egui ne sait
-/// pas remplir d'un coup. Trois morceaux convexes de la meme couleur suffisent,
-/// et comme rien n'est trace par dessus, leurs jointures ne se voient pas.
-///
-/// Les coordonnees sont donnees en fractions du cadre, l'origine au centre,
-/// pour que la forme suive la taille de la fenetre sans se deformer.
+/// Reprend la silhouette en etoile brisee de la Paradise (8 pointes autour de
+/// l'ecran, comme sur le gabarit Katubug) : un coeur octogonal convexe reliant
+/// les creux, plus une pointe convexe par branche legerement rentree dans le
+/// coeur pour eviter tout lisere d'anti-aliasing.
 fn silhouette_fenetre(cadre: Rect) -> Vec<Vec<Pos2>> {
     let c = cadre.center();
     let dx = cadre.width() * 0.5;
     let dy = cadre.height() * 0.5;
     let p = |x: f32, y: f32| pos2(c.x + dx * x, c.y + dy * y);
 
-    // Le corps : haut droit et resserre, flancs droits, base resserree.
-    let corps = vec![
-        p(-0.62, -1.00),
-        p(0.62, -1.00),
-        p(0.82, -0.74),
-        p(0.82, 0.62),
-        p(0.52, 0.94),
-        p(-0.52, 0.94),
-        p(-0.82, 0.62),
-        p(-0.82, -0.74),
+    let creux: [(f32, f32); 8] = [
+        (0.75, 0.42),
+        (0.26, 0.74),
+        (-0.28, 0.73),
+        (-0.75, 0.42),
+        (-0.75, -0.32),
+        (-0.38, -0.75),
+        (0.26, -0.75),
+        (0.77, -0.28),
+    ];
+    let pointes: [(f32, f32); 8] = [
+        (0.70, 0.75),   // bas-droite (entre creux 0 et 1)
+        (0.00, 0.90),   // pointe basse (entre 1 et 2)
+        (-0.72, 0.73),  // bas-gauche (entre 2 et 3)
+        (-0.99, 0.10),  // flanc gauche (entre 3 et 4)
+        (-0.71, -0.74), // haut-gauche (entre 4 et 5)
+        (-0.08, -0.94), // sommet central (entre 5 et 6)
+        (0.72, -0.72),  // haut-droite (entre 6 et 7)
+        (0.99, 0.10),   // flanc droit (entre 7 et 0)
     ];
 
-    // La crete : le haut etait une droite, plaquee sous la calotte. La console
-    // y porte le meme motif de coquille fendue que la fente. Chaque dent est un
-    // triangle a part, egui ne remplissant que du convexe, et le papier les
-    // traverse sans jointure puisque toutes prennent leur texture du meme
-    // repere.
-    const DENTS: usize = 7;
-    const HAUTEUR_DENT: f32 = 0.085;
-    let mut crete = Vec::with_capacity(DENTS);
-    let gauche = -0.62;
-    let pas = (0.62 - gauche) / DENTS as f32;
-    for i in 0..DENTS {
-        let x0 = gauche + pas * i as f32;
-        crete.push(vec![
-            p(x0, -1.00),
-            p(x0 + pas, -1.00),
-            p(x0 + pas * 0.5, -1.00 - HAUTEUR_DENT),
-        ]);
+    let mut morceaux = Vec::with_capacity(9);
+    morceaux.push(creux.iter().map(|&(x, y)| p(x, y)).collect());
+    for i in 0..8 {
+        let a = creux[i];
+        let b = creux[(i + 1) % 8];
+        let pk = pointes[i];
+        // Ancre legerement a l'interieur du coeur pour souder sans jointure.
+        let ancre = ((a.0 + b.0) * 0.44, (a.1 + b.1) * 0.44);
+        morceaux.push(vec![p(a.0, a.1), p(pk.0, pk.1), p(b.0, b.1), p(ancre.0, ancre.1)]);
     }
-
-    // Les joues : ce qui avance a mi hauteur, de part et d'autre.
-    let joues = vec![
-        p(-0.70, -0.46),
-        p(0.70, -0.46),
-        p(1.00, -0.16),
-        p(1.00, 0.20),
-        p(0.70, 0.50),
-        p(-0.70, 0.50),
-        p(-1.00, 0.20),
-        p(-1.00, -0.16),
-    ];
-
-    // La pointe, sous l'ecran.
-    let pointe = vec![p(-0.34, 0.80), p(0.34, 0.80), p(0.0, 1.16)];
-
-    let mut morceaux = vec![corps, joues, pointe];
-    morceaux.extend(crete);
     morceaux
 }
 
@@ -472,8 +451,8 @@ impl LcdPanel {
         // coque s'ecrasait ou s'etirait selon la forme de celle ci. La hauteur
         // commande maintenant, la largeur en decoule, et la molette qui deborde
         // a droite est comptee dans la place a tenir.
-        const RAPPORT: f32 = 6.5 / 7.5;
-        const DEBORD_MOLETTE: f32 = 1.15;
+        const RAPPORT: f32 = 917.0 / 1026.0;
+        const DEBORD_MOLETTE: f32 = 1.16;
         let hauteur = (available_rect.height() * 0.96)
             .min(available_rect.width() * 0.96 / (RAPPORT * DEBORD_MOLETTE))
             .min(680.0);
@@ -485,17 +464,17 @@ impl LcdPanel {
         // le flanc plutot que contre la boite englobante, ou elle flotterait.
         let demi_largeur = |y: f32| -> f32 {
             let t = ((centre.y - y) / (hauteur * 0.5)).clamp(-1.0, 1.0).acos();
-            largeur * 0.5 * t.sin() * (1.0 - 0.16 * t.cos())
+            largeur * 0.5 * t.sin() * (1.0 - 0.135 * t.cos())
         };
 
         // Antenne laterale, dessinee avant le corps pour qu'il la recouvre a sa
         // base. C'est elle qui porte la molette de zoom, propre a la Paradise.
-        let antenne_haut = centre.y - hauteur * 0.26;
-        let antenne_bas = centre.y + hauteur * 0.02;
+        let antenne_haut = centre.y - hauteur * 0.16;
+        let antenne_bas = centre.y + hauteur * 0.12;
         let flanc = demi_largeur((antenne_haut + antenne_bas) * 0.5);
         let antenne = Rect::from_min_max(
-            pos2(centre.x + flanc - largeur * 0.06, antenne_haut),
-            pos2(centre.x + flanc + largeur * 0.13, antenne_bas),
+            pos2(centre.x + flanc - largeur * 0.05, antenne_haut),
+            pos2(centre.x + flanc + largeur * 0.14, antenne_bas),
         );
         // Le rectangle de l'antenne ne sert plus qu'a placer la molette et a
         // savoir si le pointeur la survole. Le bloc qui l'habillait doublait la
@@ -581,37 +560,26 @@ impl LcdPanel {
         // La fente passe au tiers haut, au dessus de l'ecran, comme sur la
         // console : c'est la moitie ouvrante, celle qui cache le port de
         // connexion.
-        const COS_FENTE: f32 = 0.70;
-        let ligne_fente = centre.y - hauteur * 0.5 * COS_FENTE;
-        let angle_fente = COS_FENTE.acos();
-        // Creux des dents. Il sert des ici : la calotte ne descend pas jusqu'a
-        // la droite de la fente mais s'arrete au dessus, et c'est la dentelure
-        // qui finit le travail. Sinon la calotte couvrirait les dents qui
-        // pointent vers le haut, et le papier pose dessous, celui de la fenetre
-        // par exemple, ne s'y verrait pas.
-        let creux = hauteur * 0.022;
-        // La calotte descend d'un cheveu sous le haut du ruban qui la suit.
-        // Bord a bord, les deux adoucissements d'egui ne se completaient pas et
-        // laissaient un lisere clair tout du long. Le recouvrement vaut un
-        // dixieme du creux : assez pour fermer la couture, trop peu pour
-        // combler les dents qui pointent vers le haut.
-        let cos_haut = (COS_FENTE + creux * 0.90 / (hauteur * 0.5)).min(0.999);
-        let angle_haut = cos_haut.acos();
+        // La calotte suit la ligne cassee a grands chevrons du gabarit Katubug :
+        // son bord haut s'arrete juste au-dessus de l'encoche centrale (ny = -0.76),
+        // et le ruban ci-dessous comble proprement les dents sans couture.
+        const COS_CALOTTE_HAUT: f32 = 0.765;
+        let y_calotte_haut = centre.y - hauteur * 0.5 * COS_CALOTTE_HAUT;
+        let angle_haut = COS_CALOTTE_HAUT.acos();
         let pas_calotte = 48;
         let mut calotte = Vec::with_capacity(pas_calotte + 1);
         for i in 0..=pas_calotte {
             let t = -angle_haut + 2.0 * angle_haut * i as f32 / pas_calotte as f32;
-            let resserrement = 1.0 - 0.16 * t.cos();
+            let resserrement = 1.0 - 0.135 * t.cos();
             calotte.push(pos2(
                 centre.x + largeur * 0.5 * t.sin() * resserrement,
                 centre.y - hauteur * 0.5 * t.cos(),
             ));
         }
-        // L'ecran occupe le haut de la coque, les commandes le bas.
-        let marge = largeur * 0.17;
-        let base = (largeur - 2.0 * marge).min(hauteur * 0.38).max(64.0);
+        // L'ecran occupe le centre de la coque, les commandes le bas (proportions Katubug).
+        let base = (largeur * 0.452).min(hauteur * 0.415).max(64.0);
         let cote = (base * habillage.ecran_taille.clamp(0.3, 2.0)).min(largeur * 0.98);
-        let milieu = centre.y - hauteur * 0.04;
+        let milieu = centre.y + hauteur * 0.005;
         let ecran_bounds = Rect::from_center_size(
             pos2(centre.x, milieu + hauteur * habillage.ecran_dy.clamp(-0.4, 0.4)),
             vec2(cote, cote),
@@ -625,16 +593,7 @@ impl LcdPanel {
             vec2(cote_fenetre, cote_fenetre),
         );
 
-        // La fenetre transparente qui entoure l'ecran. Ce n'est pas un cadre :
-        // il n'y a aucun trait sur la console, c'est la decoupe du plastique
-        // clair qui fait la forme, et le papier de personnalisation se voit au
-        // travers. Elle ne touche pas l'ecran, elle l'entoure a distance.
-        //
-        // La silhouette n'est pas convexe : ses flancs avancent puis se
-        // reculent. On la compose donc de morceaux convexes de la meme
-        // couleur, poses l'un sur l'autre. Sans trait, les jointures ne se
-        // voient pas, et egui ne sait remplir que du convexe.
-        let cadre = fenetre_rect.expand(cote_fenetre * 0.30);
+        let cadre = fenetre_rect.expand(cote_fenetre * 0.36);
         // Un masque importe donne lui meme la forme : le papier est alors pose
         // sur tout le repere carre, celui dans lequel il a ete cuit, et c'est
         // le masque qui decide de ce qui se voit.
@@ -820,46 +779,41 @@ impl LcdPanel {
         // paraitre est ce qui remplit les dents qui mordent vers le haut. Les
         // couvrir d'un aplat de la couleur du corps, comme on le faisait,
         // rendait ces dents unies quel que soit le papier choisi.
-        let etendue = largeur * 0.5 * angle_fente.sin() * (1.0 - 0.16 * COS_FENTE);
-        let dents = 11;
-        let pas = etendue * 2.0 / dents as f32;
+        // La fente cassee a grands chevrons de la Paradise (profil Katubug).
         let texture_calotte = if habillage.inclut_le_chapeau {
             habits.coque.or(habits.chapeau)
         } else {
             habits.chapeau
         };
-
-        // La ligne brisee. Elle touche la droite de la fente a chaque bord de
-        // dent, et s'en ecarte de `creux` au milieu, vers le bas une fois sur
-        // deux. C'est la silhouette d'avant, au trait pres.
-        let mut dentelure = Vec::with_capacity(dents * 2 + 1);
-        for i in 0..dents {
-            let x0 = centre.x - etendue + pas * i as f32;
-            let vers_le_bas = i % 2 == 0;
-            dentelure.push(pos2(x0, ligne_fente));
-            dentelure.push(pos2(
-                x0 + pas * 0.5,
-                if vers_le_bas { ligne_fente + creux } else { ligne_fente - creux },
-            ));
-        }
-        dentelure.push(pos2(centre.x + etendue, ligne_fente));
-
-        // Le haut de la bande suit le flanc de l'oeuf : au dessus de la fente
-        // la coque se resserre, et une droite depasserait de la silhouette.
-        //
-        // Les bornes se calculent, donc on ne les donne pas a `clamp` : il
-        // affirme `min <= max` et tombe si l'une des deux est NaN. Le cas
-        // arrive pour de bon, le temps d'une image, quand la fenetre change de
-        // taille au changement de mode : la hauteur disponible vaut alors zero,
-        // `demi_largeur` divise zero par zero et rend NaN. `max` puis `min`
-        // rendent la valeur d'origine dans ce cas, sans rien affirmer.
-        let bord_haut = demi_largeur(ligne_fente - creux);
+        let chevrons: [(f32, f32); 9] = [
+            (-0.675, -0.665),
+            (-0.605, -0.618),
+            (-0.395, -0.680),
+            (-0.220, -0.635),
+            (-0.010, -0.755),
+            (0.210, -0.635),
+            (0.380, -0.676),
+            (0.590, -0.618),
+            (0.675, -0.665),
+        ];
+        let dentelure: Vec<Pos2> = chevrons
+            .iter()
+            .map(|&(nx, ny)| {
+                let y = centre.y + hauteur * 0.5 * ny;
+                let max_x = demi_largeur(y);
+                let x = (centre.x + largeur * 0.5 * nx)
+                    .max(centre.x - max_x)
+                    .min(centre.x + max_x);
+                pos2(x, y)
+            })
+            .collect();
+        let bord_haut = demi_largeur(y_calotte_haut);
         let haut: Vec<Pos2> = dentelure
             .iter()
             .map(|p| {
                 pos2(
                     p.x.max(centre.x - bord_haut).min(centre.x + bord_haut),
-                    ligne_fente - creux,
+                    y_calotte_haut - 1.0,
                 )
             })
             .collect();
@@ -875,11 +829,11 @@ impl LcdPanel {
             ui.painter()
                 .add(ruban(&haut, &dentelure, Color32::WHITE, Some((texture.id(), repere))));
         }
+        // Fin trait de fente le long de la ligne brisee.
+        ui.painter()
+            .add(Shape::line(dentelure, Stroke::new(2.0_f32, ombre_col)));
 
-        // Le mot imprime, pose apres la calotte et sa dentelure. Il etait
-        // dessine avant elles et passait donc dessous des qu'on le remontait :
-        // sur la console il est serigraphie sur le plastique, rien ne le
-        // recouvre. Sans couleur choisie il prend celle d'accent de la coque.
+        // Le mot imprime, pose juste au dessus de l'ecran sans mordre la calotte.
         if habillage.titre_visible && !habillage.titre.trim().is_empty() {
             let couleur = opaque(
                 habillage
@@ -888,32 +842,27 @@ impl LcdPanel {
                     .unwrap_or(accent_col),
                 habillage.titre_opacite,
             );
-            let taille = (cote * 0.10 * habillage.titre_taille.clamp(0.3, 3.0))
-                .clamp(5.0, 40.0);
+            let taille = (cote * 0.112 * habillage.titre_taille.clamp(0.3, 3.0))
+                .clamp(6.0, 38.0);
             ui.painter().text(
                 pos2(
                     centre.x,
-                    cadre.min.y + taille * 1.05
+                    ecran_rect.min.y - taille * 0.62
                         + hauteur * habillage.titre_dy.clamp(-0.6, 0.6),
                 ),
                 egui::Align2::CENTER_CENTER,
                 habillage.titre.trim(),
-                egui::FontId::proportional(taille),
+                egui::FontId::new(taille, egui::FontFamily::Name("titre".into())),
                 couleur,
             );
         }
 
-        // Trois boutons alignes sous l'ecran, comme sur la console.
-        // Le rayon suit la largeur, sans plafond. Un plafond en pixels faisait
-        // que les boutons paraissaient plus petits sur une grande coque que sur
-        // une petite : la disposition changeait d'un mode a l'autre, et ce qu'on
-        // reglait en personnalisation ne ressemblait pas a ce qu'on voyait en
-        // jouant. Seul un plancher reste, pour les toutes petites fenetres.
-        let rayon = (largeur * 0.062).max(10.0) * habillage.boutons_taille.clamp(0.3, 2.5);
-        let ligne = (cadre.max.y + (coque.max.y - cadre.max.y) * 0.42)
-            .min(coque.max.y - rayon - hauteur * 0.06)
+        // Trois boutons ronds en arc sous la faceplate (proportions Katubug).
+        let rayon = (largeur * 0.047).max(9.0) * habillage.boutons_taille.clamp(0.3, 2.5);
+        let ligne = (centre.y + hauteur * 0.342)
+            .min(coque.max.y - rayon - hauteur * 0.08)
             + hauteur * habillage.boutons_dy.clamp(-0.4, 0.4);
-        let ecart = largeur * 0.27 * habillage.boutons_ecart.clamp(0.2, 2.5);
+        let ecart = largeur * 0.20 * habillage.boutons_ecart.clamp(0.2, 2.5);
 
         let teinte_bouton = opaque(
             rvb(habits.reglages.bouton_couleur, bouton_col),
@@ -976,7 +925,7 @@ impl LcdPanel {
             e
         };
         commandes.bouton_b = {
-            let mut e = bouton(ui, pos2(centre.x, ligne + rayon * 0.5), "B", enfonces.b);
+            let mut e = bouton(ui, pos2(centre.x, ligne + hauteur * 0.049), "B", enfonces.b);
             e.maintenu |= commandes.bouton_b.maintenu;
             e.clique |= commandes.bouton_b.clique;
             e

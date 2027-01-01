@@ -3,19 +3,113 @@ use egui::{Color32, Pos2, Rect, TextureHandle};
 use image::{Rgba, RgbaImage};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Nombre de frames pre-calculees pour la rotation fluide de la molette PNG.
 const FRAMES_MOLETTE: usize = 12;
 
+/// Coque illustree embarquee par defaut (aucun pixel de faceplate Bandai).
+pub(crate) struct CoqueIntegree {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub my_lab: bool,
+    pub bytes: &'static [u8],
+}
+
+pub(crate) const COQUES_INTEGREES: &[CoqueIntegree] = &[
+    CoqueIntegree {
+        id: "builtin:land",
+        label: "Pink Land",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/land.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:water",
+        label: "Blue Water",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/water.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:sky",
+        label: "Purple Sky",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/sky.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:jade",
+        label: "Jade Forest",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/jade.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:tropics",
+        label: "Orange Tropics",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/tropics.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:glacier",
+        label: "White Glacier",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/glacier.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:neon",
+        label: "Neon Planets",
+        my_lab: false,
+        bytes: include_bytes!("../../assets/coques/neon.png"),
+    },
+    CoqueIntegree {
+        id: "builtin:mylab",
+        label: "My Lab",
+        my_lab: true,
+        bytes: include_bytes!("../../assets/coques/mylab.png"),
+    },
+];
+
+pub(crate) fn coque_integree(id: &str) -> Option<&'static CoqueIntegree> {
+    COQUES_INTEGREES.iter().find(|c| c.id == id)
+}
+
+pub(crate) fn id_pour_coque(coque: ShellColor, my_lab: bool) -> &'static str {
+    if my_lab || coque == ShellColor::MyLab {
+        return "builtin:mylab";
+    }
+    match coque {
+        ShellColor::PinkLand => "builtin:land",
+        ShellColor::BlueWater => "builtin:water",
+        ShellColor::PurpleSky => "builtin:sky",
+        ShellColor::JadeForest | ShellColor::Earth => "builtin:jade",
+        ShellColor::OrangeTropics => "builtin:tropics",
+        ShellColor::WhiteGlacier => "builtin:glacier",
+        ShellColor::Neon => "builtin:neon",
+        ShellColor::MyLab => "builtin:mylab",
+    }
+}
+
+pub(crate) fn id_par_defaut(edition: crate::emulator::Edition, my_lab: bool) -> &'static str {
+    if my_lab {
+        return "builtin:mylab";
+    }
+    id_pour_coque(ShellColor::pour_edition(edition), false)
+}
+
 /// Calques extraits automatiquement d'une illustration PNG (gabarit Paradise
-/// a 7 ilots avec molette, ou gabarit My Lab sans molette).
+/// a 6 ou 7 ilots avec molette, ou gabarit My Lab sans molette).
 #[derive(Clone)]
 pub(crate) struct CoqueAnimee {
     /// Corps + calotte d'origine + joints bouches (et logements de boutons).
     pub corps: TextureHandle,
     /// Faceplate originale Capybara separee (Paradise), remplacable directement
-    /// par un papier personnalise (`habits.papier`).
+    /// par un papier personnalise (`habits.papier`). Le rectangle normalise est
+    /// strictement carre dans le canevas du PNG pour un alignement 1:1.
     pub faceplate: Option<(TextureHandle, Rect)>,
+    /// Masque alpha carre (1:1 avec `faceplate.1`) qui decoupe proprement tout
+    /// papier personnalise importe sur la forme exacte de l'ouverture.
+    pub faceplate_masque: Option<Arc<RgbaImage>>,
+    /// Gabarit PNG carre (1:1 avec `faceplate.1`) telechargeable pour creer une
+    /// faceplate sur mesure dans Photoshop, GIMP ou Procreate.
+    pub faceplate_gabarit: Option<Arc<RgbaImage>>,
     /// Rectangle normalise (0..1) de la dalle LCD dans le canevas du PNG.
     pub lcd_rect: Rect,
     /// Sprites des 3 boutons [A, B, C] et leurs rectangles normalises (0..1).
@@ -30,7 +124,7 @@ pub(crate) struct CoqueAnimee {
 pub(crate) struct Illustration {
     /// Apercu complet propre (sans faceplate Bandai), ou texture brute en repli.
     pub apercu: TextureHandle,
-    /// Version decoupee et animee si le PNG suit le gabarit a 7 ilots.
+    /// Version decoupee et animee si le PNG suit le gabarit Paradise ou My Lab.
     pub animee: Option<CoqueAnimee>,
 }
 
@@ -38,18 +132,17 @@ pub(crate) struct Illustration {
 pub(super) struct Collection {
     pub images: Vec<PathBuf>,
     pub choix: Option<(String, Illustration)>,
-    pub miniatures: std::collections::HashMap<PathBuf, TextureHandle>,
+    pub miniatures: std::collections::HashMap<String, TextureHandle>,
 }
 
 pub(super) fn dossier() -> PathBuf {
     crate::emulator::sauvegarde::dossier_donnees().join("coques")
 }
 
-fn charger_rgba(path: &Path, taille_max: u32) -> Option<RgbaImage> {
-    let mut lecteur = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
+fn decoder_rgba_lecteur<R: std::io::BufRead + std::io::Seek>(
+    mut lecteur: image::ImageReader<R>,
+    taille_max: u32,
+) -> Option<RgbaImage> {
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(4096);
     limites.max_image_height = Some(4096);
@@ -62,6 +155,21 @@ fn charger_rgba(path: &Path, taille_max: u32) -> Option<RgbaImage> {
         im
     };
     Some(im.to_rgba8())
+}
+
+fn charger_rgba(path: &Path, taille_max: u32) -> Option<RgbaImage> {
+    let lecteur = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    decoder_rgba_lecteur(lecteur, taille_max)
+}
+
+fn charger_rgba_memoire(bytes: &[u8], taille_max: u32) -> Option<RgbaImage> {
+    let lecteur = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    decoder_rgba_lecteur(lecteur, taille_max)
 }
 
 fn vers_texture(ctx: &Context, nom: String, rgba: &RgbaImage) -> TextureHandle {
@@ -77,11 +185,7 @@ pub(super) fn texture(ctx: &Context, path: &Path, taille: u32) -> Option<Texture
     Some(vers_texture(ctx, path.to_string_lossy().into_owned(), &rgba))
 }
 
-/// Charge une miniature de coque (en remplacant la faceplate si le PNG suit le
-/// gabarit a 7 ilots, afin que les vignettes de l'accueil et de l'atelier
-/// restent propres).
-pub(super) fn miniature_coque(ctx: &Context, path: &Path, taille: u32) -> Option<TextureHandle> {
-    let rgba = charger_rgba(path, 1536)?;
+fn miniature_depuis_rgba(ctx: &Context, cle: &str, rgba: RgbaImage, taille: u32) -> TextureHandle {
     let propre = if let Some(d) = decouper_coque(&rgba) {
         let mut ap = d.apercu;
         if ap.width().max(ap.height()) > taille {
@@ -97,16 +201,10 @@ pub(super) fn miniature_coque(ctx: &Context, path: &Path, taille: u32) -> Option
     } else {
         rgba
     };
-    Some(vers_texture(
-        ctx,
-        format!("mini:{}", path.to_string_lossy()),
-        &propre,
-    ))
+    vers_texture(ctx, format!("mini:{cle}"), &propre)
 }
 
-fn charger_illustration(ctx: &Context, path: &Path) -> Option<Illustration> {
-    let rgba = charger_rgba(path, 1536)?;
-    let cle = path.to_string_lossy();
+fn construire_illustration(ctx: &Context, cle: &str, rgba: RgbaImage) -> Illustration {
     let decoupe = decouper_coque(&rgba).or_else(|| decouper_coque_mylab(&rgba));
     if let Some(d) = decoupe {
         let apercu = vers_texture(ctx, format!("apercu:{cle}"), &d.apercu);
@@ -126,29 +224,38 @@ fn charger_illustration(ctx: &Context, path: &Path) -> Option<Illustration> {
                 .collect();
             (texs, rect)
         });
-        Some(Illustration {
+        Illustration {
             apercu,
             animee: Some(CoqueAnimee {
                 corps,
                 faceplate,
+                faceplate_masque: d.faceplate_masque.map(Arc::new),
+                faceplate_gabarit: d.faceplate_gabarit.map(Arc::new),
                 lcd_rect: d.lcd_rect,
                 boutons,
                 molette,
                 couleur_titre: d.couleur_titre,
             }),
-        })
+        }
     } else {
-        let apercu = vers_texture(ctx, cle.into_owned(), &rgba);
-        Some(Illustration {
+        let apercu = vers_texture(ctx, cle.to_string(), &rgba);
+        Illustration {
             apercu,
             animee: None,
-        })
+        }
     }
+}
+
+fn charger_illustration(ctx: &Context, path: &Path) -> Option<Illustration> {
+    let rgba = charger_rgba(path, 1536)?;
+    let cle = path.to_string_lossy();
+    Some(construire_illustration(ctx, &cle, rgba))
 }
 
 impl Collection {
     pub fn relire(&mut self) {
-        self.miniatures.clear();
+        self.miniatures
+            .retain(|k, _| k.starts_with("builtin:"));
         self.images = std::fs::read_dir(dossier())
             .into_iter()
             .flatten()
@@ -158,19 +265,48 @@ impl Collection {
             .collect();
         self.images.sort();
     }
+
+    pub fn miniature_par_id(&mut self, ctx: &Context, id: &str, taille: u32) -> Option<TextureHandle> {
+        if let Some(t) = self.miniatures.get(id) {
+            return Some(t.clone());
+        }
+        let rgba = if let Some(b) = coque_integree(id) {
+            charger_rgba_memoire(b.bytes, 1536)?
+        } else {
+            let p = dossier().join(id);
+            charger_rgba(&p, 1536)?
+        };
+        let tex = miniature_depuis_rgba(ctx, id, rgba, taille);
+        self.miniatures.insert(id.to_string(), tex.clone());
+        Some(tex)
+    }
+
     pub fn charger(&mut self, ctx: &Context, nom: &str) -> bool {
-        if nom.is_empty() {
+        if nom.is_empty() || nom == crate::gui::fond::ILLUSTRATION_CLASSIQUE {
             self.choix = None;
             return true;
         }
-        let Some(p) = self
+        if self.choix.as_ref().is_some_and(|(cur, _)| cur == nom) {
+            return true;
+        }
+        if let Some(b) = coque_integree(nom) {
+            let Some(rgba) = charger_rgba_memoire(b.bytes, 1536) else {
+                return false;
+            };
+            let ill = construire_illustration(ctx, b.id, rgba);
+            self.choix = Some((nom.into(), ill));
+            return true;
+        }
+        let p = self
             .images
             .iter()
             .find(|p| p.file_name().and_then(|x| x.to_str()) == Some(nom))
-        else {
+            .cloned()
+            .unwrap_or_else(|| dossier().join(nom));
+        if !p.is_file() {
             return false;
-        };
-        let Some(ill) = charger_illustration(ctx, p) else {
+        }
+        let Some(ill) = charger_illustration(ctx, &p) else {
             return false;
         };
         self.choix = Some((nom.into(), ill));
@@ -228,6 +364,8 @@ impl Composante {
 struct DecoupeBrute {
     corps: RgbaImage,
     faceplate: Option<(RgbaImage, Rect)>,
+    faceplate_masque: Option<RgbaImage>,
+    faceplate_gabarit: Option<RgbaImage>,
     lcd_rect: Rect,
     apercu: RgbaImage,
     boutons: [(RgbaImage, Rect); 3],
@@ -585,11 +723,11 @@ fn animer_molette(sprite: &RgbaImage) -> Vec<RgbaImage> {
 }
 
 /// Peint un motif original Capybara harmonise avec la palette de la coque dans
-/// le masque exact de la faceplate retiree (sans aucun element Bandai).
+/// le masque exact de l'ouverture faceplate (sans aucun element Bandai).
 fn peindre_faceplate_originale(
     out: &mut RgbaImage,
-    labels: &[u16],
-    face_comp: &Composante,
+    face_mask: &[bool],
+    face_bounds: (u32, u32, u32, u32),
     cap_col: [u8; 3],
     body_col: [u8; 3],
     lcd_box: (u32, u32, u32, u32),
@@ -601,10 +739,9 @@ fn peindre_faceplate_originale(
     let skip_y0 = ly0 + 4;
     let skip_x1 = lx1.saturating_sub(4);
     let skip_y1 = ly1.saturating_sub(4);
-    let fx0 = face_comp.x0;
-    let fy0 = face_comp.y0;
-    let fw = face_comp.largeur().max(1) as f32;
-    let fh = face_comp.hauteur().max(1) as f32;
+    let (fx0, fy0, fx1, fy1) = face_bounds;
+    let fw = (fx1.saturating_sub(fx0) + 1).max(1) as f32;
+    let fh = (fy1.saturating_sub(fy0) + 1).max(1) as f32;
 
     // Palette harmonisee : degrade lumineux tire de la coque + accents de la calotte.
     let haut = mixer(body_col, [255, 255, 255], 0.30);
@@ -634,13 +771,13 @@ fn peindre_faceplate_originale(
     let rayon_halo = (fw.max(fh) * 0.55).max(1.0);
     let bord_lcd = ((w as f32) * 0.004).round() as u32;
 
-    for y in fy0..=face_comp.y1 {
-        for x in fx0..=face_comp.x1 {
+    for y in fy0..=fy1 {
+        for x in fx0..=fx1 {
             if x >= skip_x0 && x <= skip_x1 && y >= skip_y0 && y <= skip_y1 {
                 continue;
             }
             let idx = (y * w + x) as usize;
-            if labels[idx] != face_comp.id {
+            if !face_mask[idx] {
                 continue;
             }
             let u = (x - fx0) as f32 / fw;
@@ -693,8 +830,100 @@ fn peindre_faceplate_originale(
     }
 }
 
-/// Detecte et decoupe une illustration PNG suivant le gabarit a 7 composantes
-/// connexes (corps, faceplate, calotte, molette, 3 boutons).
+/// Construit le masque alpha carre (pour decouper les faceplates importees) et
+/// le gabarit PNG telechargeable (pour creer une faceplate sur mesure dans
+/// Photoshop, GIMP ou Procreate avec un alignement exact 1:1).
+fn construire_masque_et_gabarit(
+    w: u32,
+    h: u32,
+    face_mask: &[bool],
+    face_mask_dil: &[bool],
+    box_carree: (u32, u32, u32),
+    lcd_box: (u32, u32, u32, u32),
+) -> (RgbaImage, RgbaImage) {
+    let (bx0, by0, side) = box_carree;
+    let (lx0, ly0, lx1, ly1) = lcd_box;
+    let mut masque = RgbaImage::new(side, side);
+    let mut gabarit = RgbaImage::new(side, side);
+
+    let dans_mask = |gx: i32, gy: i32| -> bool {
+        if gx < 0 || gy < 0 || gx >= w as i32 || gy >= h as i32 {
+            return false;
+        }
+        face_mask[(gy as u32 * w + gx as u32) as usize]
+    };
+
+    // Zone guide discrete au-dessus du LCD pour situer l'emplacement du titre.
+    let titre_h = ((lx1.saturating_sub(lx0)) as f32 * 0.13).round() as u32;
+    let titre_y1 = ly0.saturating_sub(6);
+    let titre_y0 = titre_y1.saturating_sub(titre_h);
+    let titre_x0 = lx0 + (lx1.saturating_sub(lx0)) / 6;
+    let titre_x1 = lx1.saturating_sub((lx1.saturating_sub(lx0)) / 6);
+
+    for py in 0..side {
+        let gy = by0 + py;
+        if gy >= h {
+            continue;
+        }
+        for px in 0..side {
+            let gx = bx0 + px;
+            if gx >= w {
+                continue;
+            }
+            let idx = (gy * w + gx) as usize;
+            if face_mask_dil[idx] {
+                masque.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+            }
+            let dans_lcd = gx >= lx0 && gx <= lx1 && gy >= ly0 && gy <= ly1;
+            if dans_lcd {
+                // Interieur de l'ecran laisse transparent avec un cadre guide net de 2 px.
+                let bord_lcd = gx < lx0 + 2 || gx + 2 > lx1 || gy < ly0 + 2 || gy + 2 > ly1;
+                if bord_lcd {
+                    gabarit.put_pixel(px, py, Rgba([235, 72, 118, 235]));
+                }
+                continue;
+            }
+            if face_mask[idx] {
+                // Verifie si on est sur le bord interieur de la coque (rayon 2 px).
+                let mut sur_bord = false;
+                for dy in -2i32..=2 {
+                    for dx in -2i32..=2 {
+                        if !dans_mask(gx as i32 + dx, gy as i32 + dy) {
+                            sur_bord = true;
+                            break;
+                        }
+                    }
+                    if sur_bord {
+                        break;
+                    }
+                }
+                if sur_bord {
+                    gabarit.put_pixel(px, py, Rgba([58, 92, 168, 240]));
+                } else {
+                    // Fond guide doux translucide + repere pointille pour le titre.
+                    let sur_titre = (gx == titre_x0 || gx == titre_x1)
+                        && gy >= titre_y0
+                        && gy <= titre_y1
+                        && ((gy / 4) % 2 == 0)
+                        || (gy == titre_y0 || gy == titre_y1)
+                            && gx >= titre_x0
+                            && gx <= titre_x1
+                            && ((gx / 4) % 2 == 0);
+                    if sur_titre {
+                        gabarit.put_pixel(px, py, Rgba([94, 126, 198, 200]));
+                    } else {
+                        gabarit.put_pixel(px, py, Rgba([220, 234, 255, 115]));
+                    }
+                }
+            }
+        }
+    }
+    (masque, gabarit)
+}
+
+/// Detecte et decoupe une illustration PNG Paradise a 6 composantes connexes
+/// (coques integrees propres sans faceplate Bandai) ou 7 composantes connexes
+/// (gabarit externe avec faceplate Bandai, automatiquement ecartee).
 fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     let w = rgba.width();
     let h = rgba.height();
@@ -768,18 +997,18 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         }
     }
 
-    // Il faut exactement les 7 pieces majeures : corps, faceplate, calotte,
-    // molette, et les 3 boutons.
-    if comps.len() < 7 {
+    // Il faut au moins les 6 pieces structurelles (corps, calotte, molette, 3 boutons),
+    // avec ou sans une 7e composante centrale (faceplate externe).
+    if comps.len() < 6 {
         return None;
     }
     comps.sort_by(|a, b| b.aire.cmp(&a.aire));
-    let majeures = &comps[..7];
+    let majeures = &comps[..comps.len().min(7)];
 
     let wf = w as f32;
     let hf = h as f32;
     let corps_c = &majeures[0];
-    let face_c = majeures[1..]
+    let face_id_opt = majeures[1..]
         .iter()
         .find(|c| {
             c.cx() > wf * 0.25
@@ -787,22 +1016,21 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
                 && c.cy() > hf * 0.30
                 && c.cy() < hf * 0.70
                 && c.largeur() as f32 > wf * 0.40
-        })?;
-    let calotte_c = majeures[1..]
-        .iter()
-        .find(|c| c.id != face_c.id && c.cy() < hf * 0.25 && c.largeur() as f32 > wf * 0.35)?;
-    let molette_c = majeures[1..]
-        .iter()
-        .find(|c| {
-            c.id != face_c.id
-                && c.id != calotte_c.id
-                && c.cx() > wf * 0.78
-                && c.hauteur() > c.largeur()
-        })?;
+        })
+        .map(|c| c.id);
+    let calotte_c = majeures[1..].iter().find(|c| {
+        Some(c.id) != face_id_opt && c.cy() < hf * 0.25 && c.largeur() as f32 > wf * 0.35
+    })?;
+    let molette_c = majeures[1..].iter().find(|c| {
+        Some(c.id) != face_id_opt
+            && c.id != calotte_c.id
+            && c.cx() > wf * 0.78
+            && c.hauteur() > c.largeur()
+    })?;
     let mut boutons_c: Vec<&Composante> = majeures[1..]
         .iter()
         .filter(|c| {
-            c.id != face_c.id
+            Some(c.id) != face_id_opt
                 && c.id != calotte_c.id
                 && c.id != molette_c.id
                 && c.cy() > hf * 0.72
@@ -825,6 +1053,12 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     let ly1 = ((756.0 / 1072.0) * hf).round() as u32;
 
     let mut corps_img = RgbaImage::new(w, h);
+    let mut paroi = vec![false; total];
+    for (idx, &lab) in labels.iter().enumerate() {
+        if lab == corps_c.id || lab == calotte_c.id {
+            paroi[idx] = true;
+        }
+    }
 
     // 1. Bouche l'interstice entre la calotte et le corps (strictement entre les deux).
     let max_ecart = ((hf * 0.045).round() as u32).max(8);
@@ -847,17 +1081,47 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
         if let Some(yb) = y_corps_haut {
             for y in yc..=yb {
                 corps_img.put_pixel(x, y, joint_rgba);
+                paroi[(y * w + x) as usize] = true;
             }
         }
     }
 
-    // 2. Calque separe pour la faceplate (remplacable facilement par un papier
-    //    personnalise) + joint sombre sur la bordure externe de la faceplate.
-    let dil = ((wf * 0.015).round() as i32).clamp(5, 18);
+    // 2. Determine l'ouverture exacte de la faceplate par remplissage depuis le
+    //    centre du LCD a l'interieur de `corps + calotte + joint`.
+    let sx = ((lx0 + lx1) / 2).min(w - 1);
+    let sy = ((ly0 + ly1) / 2).min(h - 1);
+    if paroi[(sy * w + sx) as usize] {
+        return None;
+    }
+    let mut face_mask = vec![false; total];
+    file.clear();
+    face_mask[(sy * w + sx) as usize] = true;
+    file.push_back((sx, sy));
+    let (mut fx0, mut fx1, mut fy0, mut fy1) = (sx, sx, sy, sy);
+    while let Some((cx, cy)) = file.pop_front() {
+        if cx == 0 || cy == 0 || cx + 1 >= w || cy + 1 >= h {
+            return None;
+        }
+        fx0 = fx0.min(cx);
+        fx1 = fx1.max(cx);
+        fy0 = fy0.min(cy);
+        fy1 = fy1.max(cy);
+        for (nx, ny) in [(cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)] {
+            let ni = (ny * w + nx) as usize;
+            if !face_mask[ni] && !paroi[ni] {
+                face_mask[ni] = true;
+                file.push_back((nx, ny));
+            }
+        }
+    }
+
+    // Dilate legerement (5 px) sous le bord du corps pour supprimer tout liseré
+    // transparent d'anti-aliasing entre la faceplate et le corps.
+    let dil = ((wf * 0.005).round() as i32).clamp(3, 8);
     let mut face_mask_dil = vec![false; total];
-    for y in face_c.y0..=face_c.y1 {
-        for x in face_c.x0..=face_c.x1 {
-            if labels[(y * w + x) as usize] == face_c.id {
+    for y in fy0..=fy1 {
+        for x in fx0..=fx1 {
+            if face_mask[(y * w + x) as usize] {
                 let y_min = (y as i32 - dil).max(0) as u32;
                 let y_max = (y as i32 + dil).min(h as i32 - 1) as u32;
                 let x_min = (x as i32 - dil).max(0) as u32;
@@ -871,27 +1135,37 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
             }
         }
     }
+
     let mut faceplate_img = RgbaImage::new(w, h);
-    let skip_x0 = lx0 + 4;
-    let skip_y0 = ly0 + 4;
-    let skip_x1 = lx1.saturating_sub(4);
-    let skip_y1 = ly1.saturating_sub(4);
-    for y in face_c.y0.saturating_sub(dil as u32)..=(face_c.y1 + dil as u32).min(h - 1) {
-        for x in face_c.x0.saturating_sub(dil as u32)..=(face_c.x1 + dil as u32).min(w - 1) {
-            if x >= skip_x0 && x <= skip_x1 && y >= skip_y0 && y <= skip_y1 {
-                continue;
-            }
-            if face_mask_dil[(y * w + x) as usize] {
-                faceplate_img.put_pixel(x, y, joint_rgba);
-            }
-        }
-    }
     peindre_faceplate_originale(
         &mut faceplate_img,
-        &labels,
-        face_c,
+        &face_mask_dil,
+        (
+            fx0.saturating_sub(dil as u32),
+            fy0.saturating_sub(dil as u32),
+            (fx1 + dil as u32).min(w - 1),
+            (fy1 + dil as u32).min(h - 1),
+        ),
         cap_col,
         body_col,
+        (lx0, ly0, lx1, ly1),
+    );
+
+    // Cadre carre centre sur l'ouverture faceplate (alignement 1:1 avec `fond::composer`
+    // et avec le gabarit PNG telechargeable).
+    let fw_px = fx1.saturating_sub(fx0) + 1;
+    let fh_px = fy1.saturating_sub(fy0) + 1;
+    let side = (fw_px.max(fh_px) + (dil as u32) * 2 + 8).min(w.min(h));
+    let fcx = (fx0 + fx1) / 2;
+    let fcy = (fy0 + fy1) / 2;
+    let bx0 = fcx.saturating_sub(side / 2).min(w.saturating_sub(side));
+    let by0 = fcy.saturating_sub(side / 2).min(h.saturating_sub(side));
+    let (faceplate_masque, faceplate_gabarit) = construire_masque_et_gabarit(
+        w,
+        h,
+        &face_mask,
+        &face_mask_dil,
+        (bx0, by0, side),
         (lx0, ly0, lx1, ly1),
     );
 
@@ -994,14 +1268,8 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     }
 
     let faceplate_rect = Rect::from_min_max(
-        Pos2::new(
-            face_c.x0.saturating_sub(dil as u32) as f32 / wf,
-            face_c.y0.saturating_sub(dil as u32) as f32 / hf,
-        ),
-        Pos2::new(
-            (face_c.x1 + dil as u32 + 1).min(w) as f32 / wf,
-            (face_c.y1 + dil as u32 + 1).min(h) as f32 / hf,
-        ),
+        Pos2::new(bx0 as f32 / wf, by0 as f32 / hf),
+        Pos2::new((bx0 + side) as f32 / wf, (by0 + side) as f32 / hf),
     );
 
     let lcd_rect = Rect::from_min_max(
@@ -1013,6 +1281,8 @@ fn decouper_coque(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     Some(DecoupeBrute {
         corps: corps_img,
         faceplate: Some((faceplate_img, faceplate_rect)),
+        faceplate_masque: Some(faceplate_masque),
+        faceplate_gabarit: Some(faceplate_gabarit),
         lcd_rect,
         apercu,
         boutons,
@@ -1102,6 +1372,8 @@ fn decouper_coque_mylab(rgba: &RgbaImage) -> Option<DecoupeBrute> {
     Some(DecoupeBrute {
         corps: corps_img,
         faceplate: None,
+        faceplate_masque: None,
+        faceplate_gabarit: None,
         lcd_rect,
         apercu: rgba.clone(),
         boutons,
@@ -1113,6 +1385,29 @@ fn decouper_coque_mylab(rgba: &RgbaImage) -> Option<DecoupeBrute> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toutes_les_coques_integrees_se_decoupent_proprement() {
+        for coque in COQUES_INTEGREES {
+            let rgba = charger_rgba_memoire(coque.bytes, 1536)
+                .unwrap_or_else(|| panic!("echec decodage {}", coque.id));
+            let d = decouper_coque(&rgba)
+                .or_else(|| decouper_coque_mylab(&rgba))
+                .unwrap_or_else(|| panic!("echec decoupe {}", coque.id));
+            if coque.my_lab {
+                assert!(d.molette.is_none(), "My Lab ne doit pas avoir de molette");
+            } else {
+                let (ref frames, _) = d.molette.expect("Paradise doit avoir une molette");
+                assert_eq!(frames.len(), FRAMES_MOLETTE);
+                assert!(d.faceplate.is_some(), "{} doit avoir une faceplate separee", coque.id);
+                let masque = d.faceplate_masque.expect("masque faceplate manquant");
+                let gabarit = d.faceplate_gabarit.expect("gabarit faceplate manquant");
+                assert_eq!(masque.width(), masque.height());
+                assert_eq!(gabarit.width(), gabarit.height());
+                assert_eq!(masque.dimensions(), gabarit.dimensions());
+            }
+        }
+    }
 
     #[test]
     fn decoupe_un_gabarit_synthetique_a_7_ilots() {

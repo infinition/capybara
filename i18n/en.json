@@ -290,5 +290,12 @@
   "moniteur.zoom_out": "Shrink console",
   "moniteur.screen_only": "Show screen only",
   "moniteur.show_shell": "Show full shell",
-  "moniteur.lcd": "LCD"
+  "moniteur.lcd": "LCD",
+  "look.faceplate": "Faceplate (around the screen)",
+  "look.faceplate_hint": "Replace the artwork around the screen with your own PNG image. Download the template to design a custom faceplate at the exact dimensions in Photoshop, GIMP, or Procreate.",
+  "look.template_dl": "Download PNG template...",
+  "look.template_saved": "Faceplate template saved: {path}",
+  "look.imported": "Imported PNGs",
+  "look.builtin": "Built-in shells",
+  "look.classic_hint": "To customize all colors, layers, buttons, and depth, switch to a classic shell."
 }

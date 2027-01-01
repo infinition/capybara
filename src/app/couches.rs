@@ -498,4 +498,216 @@ impl TamagotchiApp {
             self.recomposer_les_papiers(ctx);
         }
     }
+
+    /// Personnalisation disponible lorsqu'une coque illustree PNG est active :
+    /// remplacement de la faceplate + telechargement du gabarit PNG exact,
+    /// reglages du titre imprime, et retour vers les coques classiques.
+    pub(super) fn couches_illustration(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        let dossier = self.dossier_du_papier();
+        let a_faceplate = self
+            .art
+            .choix
+            .as_ref()
+            .and_then(|(_, ill)| ill.animee.as_ref())
+            .is_some_and(|a| a.faceplate.is_some());
+        let gabarit_faceplate = self
+            .art
+            .choix
+            .as_ref()
+            .and_then(|(_, ill)| ill.animee.as_ref())
+            .and_then(|a| a.faceplate_gabarit.clone());
+        let couleur_titre_defaut = self
+            .art
+            .choix
+            .as_ref()
+            .and_then(|(_, ill)| ill.animee.as_ref())
+            .map(|a| a.couleur_titre)
+            .unwrap_or_else(|| self.shell_color.couleurs().accent);
+
+        let mut change = false;
+        let mut recomposer = false;
+
+        if a_faceplate {
+            ui.label(egui::RichText::new(self.i18n.t("look.faceplate")).strong());
+            ui.label(
+                egui::RichText::new(self.i18n.t("look.faceplate_hint"))
+                    .small()
+                    .color(egui::Color32::from_gray(155)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if let Some(ref dir) = dossier {
+                    if ui
+                        .button(self.i18n.choisir("Image...", "Image..."))
+                        .clicked()
+                    {
+                        if let Some(chemin) = choisir_une_image(&self.i18n) {
+                            match crate::gui::fond::adopter_image(&chemin, dir, "fond") {
+                                Ok(nom) => {
+                                    self.fond.fichier = nom;
+                                    self.fond.papier = Default::default();
+                                    change = true;
+                                    recomposer = true;
+                                }
+                                Err(e) => {
+                                    self.status_msg = Some(format!(
+                                        "{} : {}",
+                                        self.i18n.choisir("Image refusee", "Image rejected"),
+                                        e
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                    if !self.fond.fichier.is_empty()
+                        && ui
+                            .button(self.i18n.choisir("Retirer", "Remove"))
+                            .clicked()
+                    {
+                        self.fond.retirer_le_papier(dir);
+                        recomposer = true;
+                    }
+                }
+                if let Some(ref gabarit) = gabarit_faceplate {
+                    if ui.button(self.i18n.t("look.template_dl")).clicked() {
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name("capybara-faceplate-template.png")
+                            .add_filter("PNG", &["png"])
+                            .save_file()
+                        {
+                            match gabarit.save(&dest) {
+                                Ok(()) => {
+                                    let p = dest.display().to_string();
+                                    self.status_msg = Some(
+                                        self.i18n.t_args("look.template_saved", &[("path", &p)]),
+                                    );
+                                }
+                                Err(e) => {
+                                    self.status_msg = Some(format!(
+                                        "{} : {}",
+                                        self.i18n.choisir("Export refuse", "Export failed"),
+                                        e
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            if !self.fond.fichier.is_empty() {
+                let (c, r) = cadrage_reglable(
+                    ui,
+                    &mut self.fond.papier,
+                    self.i18n.choisir("faceplate", "faceplate"),
+                    &self.i18n,
+                );
+                change |= c;
+                recomposer |= r;
+            }
+            ui.separator();
+        }
+
+        // --- le mot imprime au dessus de l'ecran
+        change |= ui
+            .checkbox(
+                &mut self.fond.titre_visible,
+                self.i18n.choisir("Mot imprime", "Printed title"),
+            )
+            .changed();
+        if self.fond.titre_visible {
+            change |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.fond.titre)
+                        .hint_text("CAPYBARA")
+                        .desired_width(180.0),
+                )
+                .changed();
+            change |= ui
+                .add(
+                    egui::Slider::new(&mut self.fond.titre_taille, 0.3..=3.0)
+                        .text(self.i18n.choisir("taille", "size"))
+                        .fixed_decimals(3)
+                        .step_by(0.001),
+                )
+                .changed();
+            change |= ui
+                .add(
+                    egui::Slider::new(&mut self.fond.titre_dy, -0.2..=0.2)
+                        .text(self.i18n.choisir("haut / bas", "up / down"))
+                        .fixed_decimals(3)
+                        .step_by(0.001),
+                )
+                .changed();
+            ui.horizontal_wrapped(|ui| {
+                let mut choisie = self.fond.titre_couleur.is_some();
+                if ui
+                    .checkbox(&mut choisie, self.i18n.choisir("couleur", "color"))
+                    .changed()
+                {
+                    self.fond.titre_couleur = if choisie {
+                        Some([
+                            couleur_titre_defaut.r(),
+                            couleur_titre_defaut.g(),
+                            couleur_titre_defaut.b(),
+                        ])
+                    } else {
+                        None
+                    };
+                    change = true;
+                }
+                if let Some(rvb) = &mut self.fond.titre_couleur {
+                    change |= ui.color_edit_button_srgb(rvb).changed();
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            self.i18n.choisir("celle de la coque", "shell default"),
+                        )
+                        .small(),
+                    );
+                }
+                change |= ui
+                    .add(
+                        egui::DragValue::new(&mut self.fond.titre_opacite)
+                            .speed(0.005)
+                            .range(0.0..=1.0)
+                            .fixed_decimals(2),
+                    )
+                    .on_hover_text(self.i18n.choisir("opacite", "opacity"))
+                    .changed();
+            });
+        }
+
+        if dossier.is_none() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(self.i18n.t("look.trial")).small());
+        }
+
+        ui.separator();
+        ui.label(
+            egui::RichText::new(self.i18n.t("look.classic_hint"))
+                .small()
+                .color(egui::Color32::from_gray(155)),
+        );
+        if ui.button(self.i18n.t("look.back")).clicked() {
+            self.fond.illustration = crate::gui::fond::ILLUSTRATION_CLASSIQUE.into();
+            self.art.choix = None;
+            change = true;
+            recomposer = true;
+        }
+
+        if change || recomposer {
+            self.fond.modele = self.shell_color.nom().into();
+            if let Some(ref dir) = dossier {
+                self.fond.ecrire(dir);
+            }
+            if !self.load_path_input.is_empty() {
+                self.espace.styles.insert(
+                    std::path::PathBuf::from(&self.load_path_input),
+                    self.fond.clone(),
+                );
+            }
+        }
+        if recomposer {
+            self.recomposer_les_papiers(ctx);
+        }
+    }
 }

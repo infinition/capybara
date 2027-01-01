@@ -47,6 +47,10 @@ impl Cadrage {
     }
 }
 
+/// Valeur sentinelle stockee dans `illustration` lorsque l'utilisateur
+/// choisit explicitement une coque vectorielle classique personnalisable.
+pub const ILLUSTRATION_CLASSIQUE: &str = "classique";
+
 /// Habillage d'une console.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Habillage {
@@ -270,6 +274,57 @@ fn chemin_reglage(dossier: &Path) -> PathBuf {
 }
 
 impl Habillage {
+    /// Indique si cet habillage comporte des reglages propres aux coques
+    /// vectorielles classiques (images de coque/chapeau, masque, couleurs).
+    pub fn a_personnalisation_classique(&self) -> bool {
+        !self.coque_fichier.is_empty()
+            || !self.chapeau_fichier.is_empty()
+            || !self.masque.is_empty()
+            || self.chapeau_couleur.is_some()
+            || self.corps_couleur.is_some()
+            || self.motif_couleur.is_some()
+            || self.bordure_couleur.is_some()
+            || self.bouton_couleur.is_some()
+            || self.molette_couleur.is_some()
+    }
+
+    /// Retourne l'identifiant d'illustration a afficher, ou `None` si la coque
+    /// vectorielle classique doit etre rendue.
+    pub fn illustration_effective(
+        &self,
+        edition: crate::emulator::Edition,
+        my_lab: bool,
+    ) -> Option<String> {
+        if self.illustration == ILLUSTRATION_CLASSIQUE {
+            return None;
+        }
+        if !self.illustration.is_empty() {
+            return Some(self.illustration.clone());
+        }
+        if self.a_personnalisation_classique() {
+            return None;
+        }
+        Some(crate::app::illustrations::id_par_defaut(edition, my_lab).to_string())
+    }
+
+    /// Meme resolution a partir d'une `ShellColor` (vignettes d'accueil et apercu).
+    pub fn illustration_effective_pour_coque(
+        &self,
+        coque: crate::gui::shell::ShellColor,
+        my_lab: bool,
+    ) -> Option<String> {
+        if self.illustration == ILLUSTRATION_CLASSIQUE {
+            return None;
+        }
+        if !self.illustration.is_empty() {
+            return Some(self.illustration.clone());
+        }
+        if self.a_personnalisation_classique() {
+            return None;
+        }
+        Some(crate::app::illustrations::id_pour_coque(coque, my_lab).to_string())
+    }
+
     /// Relit l'habillage d'une console. Rend celui par defaut s'il n'y en a pas.
     ///
     /// Une image disparue du dossier est oubliee, le reste de l'habillage
@@ -431,6 +486,43 @@ pub fn composer(
             if alpha == 0 {
                 continue;
             }
+            let Some(c) = echantillonner(papier, px, py, cadrage) else {
+                continue;
+            };
+            let a = (alpha as u32 * c[3] as u32 / 255) as u8;
+            pixels[y * cote + x] = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a);
+        }
+    }
+    egui::ColorImage {
+        size: [cote, cote],
+        source_size: egui::vec2(cote as f32, cote as f32),
+        pixels,
+    }
+}
+
+/// Cuit un papier de faceplate personnalise en utilisant directement le canal
+/// alpha d'un masque carre (ex. ouverture exacte d'une coque illustree).
+pub fn composer_avec_masque_alpha(
+    papier: &image::RgbaImage,
+    cadrage: &Cadrage,
+    masque_alpha: &image::RgbaImage,
+) -> egui::ColorImage {
+    let cote = COTE_COMPOSE;
+    let mw = masque_alpha.width().max(1);
+    let mh = masque_alpha.height().max(1);
+    let mut pixels = vec![egui::Color32::TRANSPARENT; cote * cote];
+    for y in 0..cote {
+        let my = ((y as f32 + 0.5) / cote as f32 * mh as f32)
+            .min((mh - 1) as f32) as u32;
+        for x in 0..cote {
+            let mx = ((x as f32 + 0.5) / cote as f32 * mw as f32)
+                .min((mw - 1) as f32) as u32;
+            let alpha = masque_alpha.get_pixel(mx, my)[3];
+            if alpha == 0 {
+                continue;
+            }
+            let px = x as f32 / cote as f32 - 0.5;
+            let py = y as f32 / cote as f32 - 0.5;
             let Some(c) = echantillonner(papier, px, py, cadrage) else {
                 continue;
             };

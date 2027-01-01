@@ -290,5 +290,12 @@
   "moniteur.zoom_out": "Réduire la console",
   "moniteur.screen_only": "Afficher uniquement l'écran",
   "moniteur.show_shell": "Afficher la coque complète",
-  "moniteur.lcd": "Écran"
+  "moniteur.lcd": "Écran",
+  "look.faceplate": "Faceplate (autour de l'écran)",
+  "look.faceplate_hint": "Remplace le décor autour de l'écran par votre propre image PNG. Téléchargez le gabarit pour créer un visuel aux dimensions exactes dans Photoshop, GIMP ou Procreate.",
+  "look.template_dl": "Télécharger le gabarit PNG...",
+  "look.template_saved": "Gabarit faceplate enregistré : {path}",
+  "look.imported": "PNG importés",
+  "look.builtin": "Coques intégrées",
+  "look.classic_hint": "Pour personnaliser toutes les couleurs, calques, boutons et reliefs, passez sur une coque classique."
 }

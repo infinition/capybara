@@ -337,32 +337,73 @@ pub(super) fn vignette(
         pal.corps,
         Stroke::NONE,
     ));
+    // Calotte cassee a grands chevrons (profil Katubug) + faceplate etoilee.
     p.add(egui::Shape::convex_polygon(
         (0..=24)
             .map(|i| {
-                let a = 3.73 + i as f32 * 1.96 / 24.;
-                xy(ox + 42. * a.cos() * (1. + 0.13 * a.sin()), 48. * a.sin())
+                let a = 3.84 + i as f32 * 1.74 / 24.;
+                xy(ox + 42. * a.cos() * (1. + 0.135 * a.sin()), 48. * a.sin())
             })
             .collect(),
         pal.calotte,
         Stroke::NONE,
     ));
-    for i in -2..=2 {
+    for &(ax, bx, px, py) in &[
+        (-28., -16., -24., -21.),
+        (-16., -1., -9., -23.),
+        (-1., 15., 8., -23.),
+        (15., 28., 23., -21.),
+    ] {
         p.add(egui::Shape::convex_polygon(
-            vec![
-                xy(ox - 6. + i as f32 * 12., -27.),
-                xy(ox + 6. + i as f32 * 12., -27.),
-                xy(ox + i as f32 * 12., -21.),
-            ],
+            vec![xy(ox + ax, -31.), xy(ox + bx, -31.), xy(ox + px, py)],
             pal.calotte,
             Stroke::NONE,
         ));
     }
-    p.rect_filled(
-        rect(ox, 2., if lab { 64. } else { 61. }, if lab { 50. } else { 53. }),
-        10. * z,
-        pal.motif,
-    );
+    if lab {
+        p.rect_filled(rect(ox, 2., 64., 50.), 10. * z, pal.motif);
+    } else {
+        let fc = xy(ox, 2.);
+        let rx = 31. * z;
+        let ry = 30. * z;
+        let fp = |x: f32, y: f32| fc + vec2(x * rx, y * ry);
+        let creux: [(f32, f32); 8] = [
+            (0.75, 0.42),
+            (0.26, 0.74),
+            (-0.28, 0.73),
+            (-0.75, 0.42),
+            (-0.75, -0.32),
+            (-0.38, -0.75),
+            (0.26, -0.75),
+            (0.77, -0.28),
+        ];
+        let pointes: [(f32, f32); 8] = [
+            (0.70, 0.75),
+            (0.00, 0.90),
+            (-0.72, 0.73),
+            (-0.99, 0.10),
+            (-0.71, -0.74),
+            (-0.08, -0.94),
+            (0.72, -0.72),
+            (0.99, 0.10),
+        ];
+        p.add(egui::Shape::convex_polygon(
+            creux.iter().map(|&(x, y)| fp(x, y)).collect(),
+            pal.motif,
+            Stroke::NONE,
+        ));
+        for i in 0..8 {
+            let a = creux[i];
+            let b = creux[(i + 1) % 8];
+            let pk = pointes[i];
+            let ancre = ((a.0 + b.0) * 0.44, (a.1 + b.1) * 0.44);
+            p.add(egui::Shape::convex_polygon(
+                vec![fp(a.0, a.1), fp(pk.0, pk.1), fp(b.0, b.1), fp(ancre.0, ancre.1)],
+                pal.motif,
+                Stroke::NONE,
+            ));
+        }
+    }
     p.rect_filled(
         rect(ox, 2., if lab { 50. } else { 48. }, if lab { 40. } else { 44. }),
         6. * z,
@@ -832,6 +873,14 @@ impl TamagotchiApp {
             return;
         }
         if self.machine.empreinte.is_none() && self.art.choix.is_none() {
+            if let Some(id) = self
+                .fond
+                .illustration_effective_pour_coque(self.shell_color, self.machine.periph.display.my_lab)
+            {
+                self.art.charger(ui.ctx(), &id);
+            }
+        }
+        if self.machine.empreinte.is_none() && self.art.choix.is_none() {
             vignette(ui, zone, self.shell_color, false, Some(&self.fond));
         } else {
             let mut enfant = ui.new_child(egui::UiBuilder::new().max_rect(zone).id_salt("apercu"));
@@ -1008,27 +1057,20 @@ impl TamagotchiApp {
                         let illustration_tex = if courant {
                             self.art.choix.as_ref().map(|(_, ill)| ill.apercu.clone())
                         } else {
-                            style_console
+                            let eff_id = style_console
                                 .as_ref()
-                                .filter(|h| !h.illustration.is_empty())
-                                .and_then(|h| {
-                                    let chemin_img =
-                                        illustrations::dossier().join(&h.illustration);
-                                    if let Some(t) = self.art.miniatures.get(&chemin_img) {
-                                        return Some(t.clone());
-                                    }
-                                    if let Some(t) =
-                                        illustrations::miniature_coque(ui.ctx(), &chemin_img, 256)
-                                    {
-                                        self.art.miniatures.insert(chemin_img, t.clone());
-                                        Some(t)
-                                    } else {
-                                        if let Some(st) = self.espace.styles.get_mut(p) {
-                                            st.illustration.clear();
-                                        }
-                                        None
-                                    }
-                                })
+                                .map(|h| h.illustration_effective_pour_coque(palette, lab))
+                                .unwrap_or_else(|| {
+                                    Some(illustrations::id_pour_coque(palette, lab).to_string())
+                                });
+                            eff_id.and_then(|id| {
+                                if let Some(t) = self.art.miniature_par_id(ui.ctx(), &id, 256) {
+                                    Some(t)
+                                } else {
+                                    let defaut = illustrations::id_pour_coque(palette, lab);
+                                    self.art.miniature_par_id(ui.ctx(), defaut, 256)
+                                }
+                            })
                         };
                         if let Some(tex) = illustration_tex {
                             let dim = tex.size_vec2();
@@ -1169,7 +1211,7 @@ impl TamagotchiApp {
     }
     fn options_atelier(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.horizontal_wrapped(|ui| {
-            for (id, key) in ["look.base", "look.art", "look.details"].iter().enumerate() {
+            for (id, key) in ["look.art", "look.base", "look.details"].iter().enumerate() {
                 if ui
                     .selectable_label(self.espace.volet == id, self.i18n.t(key))
                     .clicked()
@@ -1180,44 +1222,66 @@ impl TamagotchiApp {
         });
         match self.espace.volet {
             0 => {
-                let (n, w) = colonnes(ui, 125., 2);
-                for range in ShellColor::TOUTES.chunks(n) {
+                let est_mylab = self.machine.periph.display.my_lab;
+                let actif_id = self
+                    .art
+                    .choix
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+                    .unwrap_or_default();
+
+                // 1. Coques illustrees integrees (par defaut)
+                ui.label(egui::RichText::new(self.i18n.t("look.builtin")).strong());
+                let integrees: Vec<&illustrations::CoqueIntegree> = illustrations::COQUES_INTEGREES
+                    .iter()
+                    .filter(|c| c.my_lab == est_mylab)
+                    .collect();
+                let (n, w) = colonnes(ui, 106., 3);
+                for range in integrees.chunks(n) {
                     ui.horizontal(|ui| {
-                        for &coque in range {
-                            let actif = self.art.choix.is_none() && self.shell_color == coque;
-                            let (r, rep) = tuile(ui, w, 98., actif, coque.nom());
-                            vignette(
-                                ui,
-                                Rect::from_center_size(r.center() - vec2(0., 12.), vec2(61., 63.)),
-                                coque,
-                                self.machine.periph.display.my_lab,
-                                None,
-                            );
+                        for coque in range {
+                            let (r, rep) =
+                                tuile(ui, w, 113., actif_id == coque.id, coque.label);
+                            if let Some(t) = self.art.miniature_par_id(ctx, coque.id, 180) {
+                                let dim = t.size_vec2();
+                                let cadre = Rect::from_center_size(
+                                    r.center() - vec2(0., 13.),
+                                    vec2(80., 77.),
+                                );
+                                let dest = Rect::from_center_size(
+                                    cadre.center(),
+                                    dim * (cadre.size() / dim).min_elem(),
+                                );
+                                ui.painter().image(
+                                    t.id(),
+                                    dest,
+                                    Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
+                                    Color32::WHITE,
+                                );
+                            }
                             ui.painter().text(
-                                r.center() + vec2(0., 30.),
+                                r.center() + vec2(0., 38.),
                                 Align2::CENTER_CENTER,
-                                coque.nom(),
+                                court(coque.label, (w / 8.) as usize),
                                 FontId::proportional(14.),
                                 ENCRE,
                             );
-                            if rep.clicked() {
-                                self.shell_color = coque;
-                                self.fond.illustration.clear();
-                                self.art.choix = None;
-                                self.fond.corps_couleur = None;
-                                self.fond.bouton_couleur = None;
-                                self.fond.molette_couleur = None;
-                                self.fond.chapeau_couleur = None;
-                                self.fond.motif_couleur = None;
-                                self.fond.bordure_couleur = None;
-                                self.retenir_style();
+                            if rep.on_hover_text(coque.label).clicked() {
+                                if self.art.charger(ctx, coque.id) {
+                                    self.fond.illustration = coque.id.to_string();
+                                    self.retenir_style();
+                                    self.recomposer_les_papiers(ctx);
+                                } else {
+                                    self.espace.erreur = Some(self.i18n.t("look.missing"));
+                                }
                             }
                         }
                     });
                 }
-                info(ui, self.i18n.t("look.note"));
-            }
-            1 => {
+
+                ui.add_space(6.);
+                ui.separator();
+                ui.label(egui::RichText::new(self.i18n.t("look.imported")).strong());
                 info(ui, self.i18n.t("look.desc"));
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(self.i18n.t("look.add")).clicked() {
@@ -1228,6 +1292,7 @@ impl TamagotchiApp {
                             if let Some(n) = self.art.importer(ctx, &p) {
                                 self.fond.illustration = n;
                                 self.retenir_style();
+                                self.recomposer_les_papiers(ctx);
                             } else {
                                 self.espace.erreur = Some(self.i18n.t("look.missing"));
                             }
@@ -1249,26 +1314,24 @@ impl TamagotchiApp {
                     .art
                     .images
                     .iter()
-                    .filter(|p| est_mylab_fichier(p) == self.machine.periph.display.my_lab)
+                    .filter(|p| est_mylab_fichier(p) == est_mylab)
                     .cloned()
                     .collect();
-                let (n, w) = colonnes(ui, 106., 3);
                 for range in images_filtrees.chunks(n) {
                     ui.horizontal(|ui| {
                         for path in range {
-                            let nom = path.file_name().unwrap_or_default().to_string_lossy();
+                            let nom = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
                             let label = path.file_stem().unwrap_or_default().to_string_lossy();
                             let label = label
                                 .strip_prefix("Katubug - ")
                                 .or_else(|| label.strip_prefix("Capybara - "))
                                 .unwrap_or(&label);
-                            let (r, rep) = tuile(ui, w, 113., nom == self.fond.illustration, label);
-                            if !self.art.miniatures.contains_key(path) {
-                                if let Some(t) = illustrations::miniature_coque(ctx, path, 180) {
-                                    self.art.miniatures.insert(path.clone(), t);
-                                }
-                            }
-                            if let Some(t) = self.art.miniatures.get(path) {
+                            let (r, rep) = tuile(ui, w, 113., actif_id == nom, label);
+                            if let Some(t) = self.art.miniature_par_id(ctx, &nom, 180) {
                                 let dim = t.size_vec2();
                                 let cadre = Rect::from_center_size(
                                     r.center() - vec2(0., 13.),
@@ -1292,10 +1355,11 @@ impl TamagotchiApp {
                                 FontId::proportional(14.),
                                 ENCRE,
                             );
-                            if rep.on_hover_text(&*nom).clicked() {
+                            if rep.on_hover_text(&nom).clicked() {
                                 if self.art.charger(ctx, &nom) {
-                                    self.fond.illustration = nom.to_string();
+                                    self.fond.illustration = nom;
                                     self.retenir_style();
+                                    self.recomposer_les_papiers(ctx);
                                 } else {
                                     self.espace.erreur = Some(self.i18n.t("look.missing"));
                                 }
@@ -1304,25 +1368,66 @@ impl TamagotchiApp {
                     });
                 }
             }
+            1 => {
+                let (n, w) = colonnes(ui, 125., 2);
+                for range in ShellColor::TOUTES.chunks(n) {
+                    ui.horizontal(|ui| {
+                        for &coque in range {
+                            let actif = self.art.choix.is_none() && self.shell_color == coque;
+                            let (r, rep) = tuile(ui, w, 98., actif, coque.nom());
+                            vignette(
+                                ui,
+                                Rect::from_center_size(r.center() - vec2(0., 12.), vec2(61., 63.)),
+                                coque,
+                                self.machine.periph.display.my_lab,
+                                None,
+                            );
+                            ui.painter().text(
+                                r.center() + vec2(0., 30.),
+                                Align2::CENTER_CENTER,
+                                coque.nom(),
+                                FontId::proportional(14.),
+                                ENCRE,
+                            );
+                            if rep.clicked() {
+                                self.shell_color = coque;
+                                self.fond.illustration =
+                                    crate::gui::fond::ILLUSTRATION_CLASSIQUE.into();
+                                self.art.choix = None;
+                                self.fond.corps_couleur = None;
+                                self.fond.bouton_couleur = None;
+                                self.fond.molette_couleur = None;
+                                self.fond.chapeau_couleur = None;
+                                self.fond.motif_couleur = None;
+                                self.fond.bordure_couleur = None;
+                                self.retenir_style();
+                                self.recomposer_les_papiers(ctx);
+                            }
+                        }
+                    });
+                }
+                info(ui, self.i18n.t("look.note"));
+            }
             _ => {
                 if self.art.choix.is_none() {
                     carte(ui, |ui| self.couches(ui, ctx));
-                } else if ui.button(self.i18n.t("look.back")).clicked() {
-                    self.fond.illustration.clear();
-                    self.art.choix = None;
-                    self.retenir_style();
+                } else {
+                    carte(ui, |ui| self.couches_illustration(ui, ctx));
                 }
             }
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button(self.i18n.t("look.reset")).clicked() {
-                self.shell_color = if self.machine.periph.display.my_lab {
+                let my_lab = self.machine.periph.display.my_lab;
+                self.shell_color = if my_lab {
                     ShellColor::MyLab
                 } else {
                     ShellColor::pour_edition(self.machine.edition)
                 };
-                self.art.choix = None;
                 self.fond = Default::default();
+                let defaut = illustrations::id_par_defaut(self.machine.edition, my_lab);
+                self.art.choix = None;
+                self.art.charger(ctx, defaut);
                 self.retenir_style();
                 self.recomposer_les_papiers(ctx);
             }
@@ -1330,7 +1435,15 @@ impl TamagotchiApp {
                 if ui.button(self.i18n.t("look.undo")).clicked() {
                     self.shell_color = *c;
                     self.fond = h.clone();
-                    self.art.charger(ctx, &self.fond.illustration);
+                    let my_lab = self.machine.periph.display.my_lab;
+                    if let Some(id) = self
+                        .fond
+                        .illustration_effective(self.machine.edition, my_lab)
+                    {
+                        self.art.charger(ctx, &id);
+                    } else {
+                        self.art.choix = None;
+                    }
                     self.retenir_style();
                     self.recomposer_les_papiers(ctx);
                 }
