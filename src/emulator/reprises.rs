@@ -5,8 +5,7 @@
 //! le joueur. Il prend un point par minute, l'ecrit sur le disque a cote des
 //! sauvegardes, et l'elague avec l'age : toutes les minutes sur le dernier quart
 //! d'heure, toutes les cinq minutes sur l'heure, toutes les demi heures au dela.
-//! Un Tamagotchi mort se rattrape donc a l'heure pres, meme apres avoir eteint
-//! l'ordinateur.
+//! Les points protégés restent hors de la rotation des sauvegardes.
 //!
 //! Le dossier est celui de l'emplacement de sauvegarde : les points suivent la
 //! partie et non la console. Deux parties menees sur le meme dump ont chacune
@@ -143,7 +142,12 @@ fn pas_minimal() -> Duration {
 
 impl Default for Journal {
     fn default() -> Self {
-        Self { deces: false, dossier: None, points: Vec::new(), derniere_prise: None }
+        Self {
+            deces: false,
+            dossier: None,
+            points: Vec::new(),
+            derniere_prise: None,
+        }
     }
 }
 
@@ -162,7 +166,10 @@ impl Journal {
         self.deces = dossier.join("deces").is_file();
         self.points = points
             .into_iter()
-            .filter(|p| Path::new(&p.fichier).file_name().and_then(|n| n.to_str()) == Some(&p.fichier) && dossier.join(&p.fichier).is_file())
+            .filter(|p| {
+                Path::new(&p.fichier).file_name().and_then(|n| n.to_str()) == Some(&p.fichier)
+                    && dossier.join(&p.fichier).is_file()
+            })
             .collect();
         self.points.sort_by_key(|p| p.quand);
         self.dossier = Some(dossier);
@@ -171,7 +178,9 @@ impl Journal {
         self.derniere_prise = Some(std::time::Instant::now());
     }
 
-    pub fn deces(&self) -> bool { self.deces }
+    pub fn deces(&self) -> bool {
+        self.deces
+    }
 
     pub fn reprendre(&mut self) {
         if let Some(dir) = &self.dossier {
@@ -184,36 +193,47 @@ impl Journal {
     /// Les événements sont résolus par nom, les indices changent selon l'édition.
     pub fn surveiller(&mut self, scene: &str, table: &super::scenes::TableScenes) {
         if self.deces {
-            if matches!(scene, "EVENT_BIRTH" | "EVENT_RESCUE" | "EVENT_EVOLUTION" | "EVENT_TO_WAKE") {
+            if matches!(
+                scene,
+                "EVENT_BIRTH" | "EVENT_RESCUE" | "EVENT_EVOLUTION" | "EVENT_TO_WAKE"
+            ) {
                 self.reprendre();
             }
             return;
         }
-        if !matches!(scene, "EVENT_DYING" | "EVENT_DEAD") { return; }
-        let Some(dir) = &self.dossier else {return;};
+        if !matches!(scene, "EVENT_DYING" | "EVENT_DEAD") {
+            return;
+        }
+        let Some(dir) = &self.dossier else {
+            return;
+        };
         let candidat = self.points.iter_mut().rev().find(|p| {
             !p.fichier.starts_with("importe-")
-                && !matches!(p.scene.and_then(|id| table.nom(id)), Some("EVENT_DYING"|"EVENT_DEAD"|"VIEWER_GHOST"))
+                && !matches!(
+                    p.scene.and_then(|id| table.nom(id)),
+                    Some("EVENT_DYING" | "EVENT_DEAD" | "VIEWER_GHOST")
+                )
         });
-        if let Some(point)=candidat.filter(|p|!p.protege) {
-            point.protege=true;
+        if let Some(point) = candidat.filter(|p| !p.protege) {
+            point.protege = true;
             self.ecrire_index(dir);
         }
-        if scene=="EVENT_DEAD" {
-            self.deces=true;
-            let _=std::fs::write(dir.join("deces"), []);
+        if scene == "EVENT_DEAD" {
+            self.deces = true;
+            let _ = std::fs::write(dir.join("deces"), []);
         }
     }
 
     pub fn proteger(&mut self, indice: usize) {
-        if let (Some(dir),Some(p))=(&self.dossier,self.points.get_mut(indice)) {
-            p.protege=true;
+        if let (Some(dir), Some(p)) = (&self.dossier, self.points.get_mut(indice)) {
+            p.protege = true;
             self.ecrire_index(dir);
         }
     }
 
     /// Ferme le journal, sans rien effacer sur le disque.
     pub fn fermer(&mut self) {
+        self.deces = false;
         self.dossier = None;
         self.points.clear();
         self.derniere_prise = None;
@@ -250,11 +270,17 @@ impl Journal {
         let quand = Local::now();
         let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S-%9f"));
         let etat = machine.instantane();
-        if etat.ecrire(&dossier.join(&fichier)).is_err() {
+        if ecrire_nouveau(&etat, &dossier.join(&fichier)).is_err() {
             return;
         }
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise {
+            protege: false,
+            quand,
+            cycles: etat.cycles,
+            fichier,
+            scene,
+        });
         self.elaguer(&dossier);
         self.ecrire_index(&dossier);
     }
@@ -270,11 +296,17 @@ impl Journal {
         let quand = Local::now();
         let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S-%9f"));
         let etat = machine.instantane();
-        if etat.ecrire(&dossier.join(&fichier)).is_err() {
+        if ecrire_nouveau(&etat, &dossier.join(&fichier)).is_err() {
             return false;
         }
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise {
+            protege: false,
+            quand,
+            cycles: etat.cycles,
+            fichier,
+            scene,
+        });
         self.derniere_prise = Some(std::time::Instant::now());
         self.ecrire_index(&dossier);
         true
@@ -294,10 +326,20 @@ impl Journal {
             .and_then(|m| m.modified())
             .map(DateTime::from)
             .unwrap_or_else(|_| Local::now());
-        let fichier = format!("importe-{}.tamastate", quand.format("%Y%m%d-%H%M%S"));
-        std::fs::copy(source, dossier.join(&fichier)).map_err(|e| e.to_string())?;
+        let fichier = format!(
+            "importe-{}-{:016x}.tamastate",
+            quand.format("%Y%m%d-%H%M%S"),
+            rand::random::<u64>()
+        );
+        ecrire_nouveau(&etat, &dossier.join(&fichier)).map_err(|e| e.to_string())?;
         let scene = apercu(&etat, &dossier.join(&fichier));
-        self.points.push(PointDeReprise { protege: false, quand, cycles: etat.cycles, fichier, scene });
+        self.points.push(PointDeReprise {
+            protege: false,
+            quand,
+            cycles: etat.cycles,
+            fichier,
+            scene,
+        });
         self.points.sort_by_key(|p| p.quand);
         self.ecrire_index(&dossier);
         Ok(())
@@ -345,9 +387,9 @@ impl Journal {
 
     fn ecrire_index(&self, dossier: &Path) {
         if let Ok(texte) = serde_json::to_string_pretty(&self.points) {
-            let tmp=dossier.join("index.tmp");
+            let tmp = dossier.join("index.tmp");
             if std::fs::write(&tmp, texte).is_ok() {
-                let _ = std::fs::rename(tmp,dossier.join("index.json"));
+                let _ = std::fs::rename(tmp, dossier.join("index.json"));
             }
         }
     }
@@ -400,7 +442,13 @@ mod tests {
     use chrono::TimeZone;
 
     fn point(quand: DateTime<Local>) -> PointDeReprise {
-        PointDeReprise { protege: false, quand, scene: None, cycles: 0, fichier: String::new() }
+        PointDeReprise {
+            protege: false,
+            quand,
+            scene: None,
+            cycles: 0,
+            fichier: String::new(),
+        }
     }
 
     /// Fait tourner le journal comme `suivre` : un point par minute, elague a
@@ -413,7 +461,12 @@ mod tests {
             maintenant = debut + Duration::minutes(minute);
             points.push(point(maintenant));
             let garder = a_garder(&points, maintenant);
-            points = points.into_iter().zip(garder).filter(|(_, g)| *g).map(|(p, _)| p).collect();
+            points = points
+                .into_iter()
+                .zip(garder)
+                .filter(|(_, g)| *g)
+                .map(|(p, _)| p)
+                .collect();
         }
         (maintenant, points.into_iter().map(|p| p.quand).collect())
     }
@@ -421,8 +474,10 @@ mod tests {
     #[test]
     fn une_longue_partie_garde_un_point_par_demi_heure_au_dela_de_l_heure() {
         let (maintenant, points) = journal_apres(9 * 60);
-        let ages: Vec<i64> =
-            points.iter().map(|q| maintenant.signed_duration_since(*q).num_minutes()).collect();
+        let ages: Vec<i64> = points
+            .iter()
+            .map(|q| maintenant.signed_duration_since(*q).num_minutes())
+            .collect();
         eprintln!("{} points, ages en minutes : {:?}", ages.len(), ages);
 
         // Le dernier quart d'heure, minute par minute.
@@ -433,7 +488,10 @@ mod tests {
             let (ancien, recent) = (paire[0], paire[1]);
             let trou = ancien - recent;
             let permis = if ancien <= 60 { 5 } else { 30 };
-            assert!(trou <= permis, "{trou} min between {ancien} and {recent} min ago: {ages:?}");
+            assert!(
+                trou <= permis,
+                "{trou} min between {ancien} and {recent} min ago: {ages:?}"
+            );
         }
         // Et le plus ancien point remonte bien au debut de la partie.
         assert!(ages[0] >= 9 * 60 - 30, "{ages:?}");
@@ -443,22 +501,53 @@ mod tests {
     fn un_point_de_plus_de_douze_heures_est_efface() {
         let (maintenant, points) = journal_apres(14 * 60);
         let plus_vieux = maintenant.signed_duration_since(points[0]);
-        assert!(plus_vieux <= age_maximal(), "{} min", plus_vieux.num_minutes());
-        assert!(plus_vieux > age_maximal() - Duration::minutes(31), "{} min", plus_vieux.num_minutes());
+        assert!(
+            plus_vieux <= age_maximal(),
+            "{} min",
+            plus_vieux.num_minutes()
+        );
+        assert!(
+            plus_vieux > age_maximal() - Duration::minutes(31),
+            "{} min",
+            plus_vieux.num_minutes()
+        );
     }
+}
+
+fn ecrire_nouveau(etat: &Instantane, chemin: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let data = serde_json::to_vec(etat)?;
+    let mut fichier = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(chemin)?;
+    if let Err(e) = fichier.write_all(&data) {
+        drop(fichier);
+        let _ = std::fs::remove_file(chemin);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
     let d = &etat.periph.display;
     if d.is_enabled {
         if let Ok(frame) = crate::capture::CaptureFrame::from_rgb565(
-            d.width as u32, d.height as u32, &d.vram, true,
+            d.width as u32,
+            d.height as u32,
+            &d.vram,
+            true,
         ) {
-            let _ = crate::capture::screenshot_png(&chemin.with_extension("preview.png"), &frame, 1);
+            let _ =
+                crate::capture::screenshot_png(&chemin.with_extension("preview.png"), &frame, 1);
         }
     }
-    if d.my_lab { return None; }
-    Some(u16::from_le_bytes(etat.sram.get(0x1bf4..0x1bf6)?.try_into().ok()?))
+    if d.my_lab {
+        return None;
+    }
+    Some(u16::from_le_bytes(
+        etat.sram.get(0x1bf4..0x1bf6)?.try_into().ok()?,
+    ))
 }
 
 fn retirer(dossier: &Path, fichier: &str) {
@@ -466,4 +555,78 @@ fn retirer(dossier: &Path, fichier: &str) {
     let _ = std::fs::remove_file(&chemin);
     let _ = std::fs::remove_file(chemin.with_extension("preview.png"));
     let _ = std::fs::remove_file(chemin.with_extension("note.json"));
+}
+
+#[cfg(test)]
+mod tests_protection {
+    use super::*;
+    use crate::emulator::scenes::TableScenes;
+
+    #[test]
+    fn sauvegarde_ancienne_sans_metadonnees() {
+        let point: PointDeReprise = serde_json::from_value(serde_json::json!({
+            "quand": Local::now(), "cycles": 42, "fichier": "ancien.tamastate"
+        }))
+        .unwrap();
+        assert!(!point.protege);
+        assert_eq!(point.scene, None);
+    }
+
+    #[test]
+    fn le_dernier_point_avant_danger_survit_au_redemarrage_et_a_la_rotation() {
+        let dir = std::env::temp_dir().join(format!("capybara-{:016x}", rand::random::<u64>()));
+        let mut j = Journal::default();
+        j.ouvrir(dir.clone());
+        let mut m = Machine::new();
+        m.is_running = true;
+        m.periph.display.is_enabled = true;
+        m.periph.display.vram[0] = 0xf800;
+        m.bus.sram.data[0x1bf4..0x1bf6].fill(0);
+        let table = TableScenes {
+            base: 0,
+            noms: vec![
+                "PSID_HOME".into(),
+                "PSID_EVENT_DYING".into(),
+                "PSID_EVENT_DEAD".into(),
+            ],
+        };
+        assert!(j.prendre_maintenant(&m));
+        let path = j.chemin_du_point(0).unwrap();
+        let image = image::open(path.with_extension("preview.png"))
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0]);
+        m.bus.sram.data[0x1bf4] = 1;
+        assert!(j.prendre_maintenant(&m));
+        assert!(ecrire_nouveau(&m.instantane(), &path).is_err());
+        j.surveiller("EVENT_DEAD", &table);
+        assert!(j.points[0].protege && !j.points[1].protege);
+        j.points[0].quand = Local::now() - Duration::hours(24);
+        j.elaguer(&dir);
+        j.ecrire_index(&dir);
+        j.fermer();
+        assert!(!j.deces());
+        j.ouvrir(dir.clone());
+        assert!(j.deces());
+        j.oublier(0);
+        assert_eq!(j.restaurer(0).unwrap().sram[0x1bf4], 0);
+        assert!(j.points[0].protege);
+        let total = j.points.len();
+        j.derniere_prise = None;
+        j.suivre(&m);
+        assert_eq!(j.points.len(), total);
+        j.surveiller("EVENT_BIRTH", &table);
+        assert!(!j.deces());
+        j.adopter(&path).unwrap();
+        j.adopter(&path).unwrap();
+        assert_eq!(
+            j.points
+                .iter()
+                .map(|p| &p.fichier)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            total + 2
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -269,4 +269,16 @@ mod tests {
             assert!(zh.contains_key(cle), "cle manquante dans zh.json : {cle}");
         }
     }
+
+    #[test]
+    fn memes_cles_dans_les_trois_langues() {
+        let i = I18n::new(Language::Fr);
+        assert!(!i.fr_dict.is_empty());
+        for autre in [&i.en_dict, &i.zh_dict] {
+            assert_eq!(i.fr_dict.len(), autre.len());
+            for cle in i.fr_dict.keys() {
+                assert!(autre.contains_key(cle), "{cle}");
+            }
+        }
+    }
 }

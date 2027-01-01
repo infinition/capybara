@@ -151,3 +151,21 @@ impl ShellColor {
         }
     }
 }
+
+#[test]
+fn palette_par_edition() {
+    for (nom, couleur) in [
+        ("Pink Land", ShellColor::PinkLand),
+        ("Blue Water", ShellColor::BlueWater),
+        ("Purple Sky", ShellColor::PurpleSky),
+        ("JADE FOREST", ShellColor::JadeForest),
+        ("Earth", ShellColor::Earth),
+        ("Neon Planets", ShellColor::Neon),
+        ("Tropical", ShellColor::OrangeTropics),
+        ("Glacier", ShellColor::WhiteGlacier),
+    ] {
+        let edition = Edition::depuis_le_nom(std::path::Path::new(nom));
+        assert_ne!(edition, Edition::Inconnue);
+        assert_eq!(ShellColor::pour_edition(edition), couleur);
+    }
+}
