@@ -525,22 +525,11 @@ pub fn maintenir_en_vie_sram(
     let Some(lay) = layout_pour(edition) else {
         return false;
     };
-    let base_valide = cache_base.filter(|&b| {
-        b + PAGE_FLASH <= sram.len() && {
-            let id = lire_u16(&sram[b..b + PAGE_FLASH], lay.tama + 4).unwrap_or(0);
-            let st = (sram[b + lay.tama + 0x18] >> 2) & 7;
-            id > 0 && id < 0xFFFF && (2..=5).contains(&st)
-        }
-    });
-    let base = match base_valide {
-        Some(b) => b,
-        None => match localiser_miroir_sram(flash, sram, edition) {
-            Some(b) => {
-                *cache_base = Some(b);
-                b
-            }
-            None => return false,
-        },
+    // Une ancienne adresse peut encore contenir un Tama plausible.
+    // Revalider le miroir avec la page active, même après un réveil matériel.
+    *cache_base = localiser_miroir_sram(flash, sram, edition);
+    let Some(base) = *cache_base else {
+        return false;
     };
     let miroir = &mut sram[base..base + PAGE_FLASH];
     let id = lire_u16(miroir, lay.tama + 4).unwrap_or(0);
@@ -2628,6 +2617,24 @@ mod tests {
         for (addr, data) in &modif.pages {
             flash[*addr..*addr + data.len()].copy_from_slice(data);
         }
+    }
+
+    #[test]
+    fn regression_soins_apres_changement_de_tama() {
+        let flash = fabriquer_flash(Edition::Neon);
+        let page = lire_page_active(&flash, &LAYOUT_NEON).unwrap().page;
+        let mut ram = vec![0u8; 0x20000];
+        let t = LAYOUT_NEON.tama;
+        let (a, b) = (0x290, 0x4000);
+        ram[a..a + PAGE_FLASH].copy_from_slice(&page);
+        let mut cache = None;
+        assert!(maintenir_en_vie_sram(&flash, &mut ram, Edition::Neon, &mut cache));
+        ram[b..b + PAGE_FLASH].copy_from_slice(&page);
+        ram[a + t + 4..a + t + 6].copy_from_slice(&12345u16.to_le_bytes());
+        ram[a + t + 0x1c] = 1;
+        ram[b + t + 0x1c] = 1;
+        assert!(maintenir_en_vie_sram(&flash, &mut ram, Edition::Neon, &mut cache));
+        assert_eq!((cache, ram[a + t + 0x1c], ram[b + t + 0x1c]), (Some(b), 1, 6));
     }
 
     #[test]

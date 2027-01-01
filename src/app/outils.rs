@@ -177,6 +177,7 @@ impl TamagotchiApp {
         }
         if reset_requested {
             self.machine.reset();
+            self.invalider_session();
             self.disasm_view_addr = self.machine.cpu.regs.pc;
         }
 

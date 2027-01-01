@@ -1,4 +1,7 @@
 {
+  "save.write_error": "Save failed. Check the disk and try again.",
+  "save.partner_conflict": "This game is already open on the main console.",
+  "save.partner_error": "Could not save the partner game. The link remains open.",
   "app_title": "Capybara",
   "status_hunger": "Hunger",
   "status_happiness": "Happiness",

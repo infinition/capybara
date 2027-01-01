@@ -231,6 +231,20 @@ pub(crate) fn scanner_sauvegardes_partenaires(
     out
 }
 
+fn liberer_partenaire(actif: &mut Option<PartenaireActif>, sauvegarder: bool) -> Result<(), String> {
+    if let Some(part) = actif.as_mut() {
+        if sauvegarder && !part.temporaire {
+            part.machine.ecrire_sauvegarde()?;
+        }
+        *actif = None;
+    }
+    Ok(())
+}
+
+fn meme_partie(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 impl TamagotchiApp {
     /// Relie les lignes serie TX/RX entre la console principale et la console partenaire.
     pub(crate) fn relayer_uart_partenaire(&mut self) {
@@ -260,7 +274,13 @@ impl TamagotchiApp {
     }
 
     pub(crate) fn demarrer_partenaire(&mut self, cible: &SauvegardePartenaire) {
-        self.arreter_partenaire(true);
+        if !self.arreter_partenaire(true) {
+            return;
+        }
+        if self.machine.sauvegarde_active.as_deref().is_some_and(|p| meme_partie(p, &cible.chemin_save)) {
+            self.espace.erreur = Some(self.i18n.t("save.partner_conflict"));
+            return;
+        }
         // Coupe un eventuel pont UART externe pour eviter tout conflit.
         self.uart_bridge.disconnect();
         self.machine.periph.uart.vider_la_ligne();
@@ -333,7 +353,9 @@ impl TamagotchiApp {
             snap.alarme = 9;
         }
 
-        self.arreter_partenaire(true);
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         self.uart_bridge.disconnect();
         self.machine.periph.uart.vider_la_ligne();
 
@@ -376,13 +398,17 @@ impl TamagotchiApp {
         ));
     }
 
-    pub(crate) fn arreter_partenaire(&mut self, sauvegarder: bool) {
-        if let Some(mut part) = self.partenaire.take() {
-            if sauvegarder && !part.temporaire {
-                let _ = part.machine.ecrire_sauvegarde();
+    pub(crate) fn arreter_partenaire(&mut self, sauvegarder: bool) -> bool {
+        if self.partenaire.is_some() {
+            if liberer_partenaire(&mut self.partenaire, sauvegarder).is_err() {
+                let message = self.i18n.t("save.partner_error");
+                self.status_msg = Some(message.clone());
+                self.espace.erreur = Some(message);
+                return false;
             }
             self.machine.periph.uart.vider_la_ligne();
         }
+        true
     }
 
     fn assurer_partenaires_locaux(&mut self, forcer: bool) {
@@ -634,6 +660,33 @@ impl TamagotchiApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_partenaire_libere_apres_ecriture_uniquement() {
+        let dir = std::env::temp_dir().join(format!("capy-{:016x}", rand::random::<u64>()));
+        let b = dir.join("b.tamasave");
+        let tmp = b.with_extension("tamasave.tmp");
+        let mut machine = Machine::new();
+        machine.ouvrir_sauvegarde(b.clone()).unwrap();
+        machine.periph.snsys.secondes = 999;
+        machine.bus.flash.write_u8(0x1000, 42);
+        let mut actif = Some(PartenaireActif {
+            machine, encodeur: Default::default(), nom_tama: String::new(),
+            slot: "b".into(), edition_nom: String::new(), temporaire: false,
+            texture_ecran: None, boutons_tenus: [false; 4], impulsion_restante: [0; 4],
+        });
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(liberer_partenaire(&mut actif, true).is_err());
+        assert!(actif.is_some());
+        std::fs::remove_dir(tmp).unwrap();
+        liberer_partenaire(&mut actif, true).unwrap();
+        assert!(actif.is_none());
+        assert!(meme_partie(&b, &dir.join("./b.tamasave")));
+        let mut principale = Machine::new();
+        principale.ouvrir_sauvegarde(b).unwrap();
+        assert_eq!(principale.bus.flash.read_u8(0x1000), 42);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     #[ignore]

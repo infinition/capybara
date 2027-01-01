@@ -1,4 +1,7 @@
 {
+  "save.write_error": "Échec de l’enregistrement. Vérifiez le disque et réessayez.",
+  "save.partner_conflict": "Cette partie est déjà ouverte sur la console principale.",
+  "save.partner_error": "Impossible d’enregistrer la partie partenaire. La liaison reste ouverte.",
   "app_title": "Capybara",
   "status_hunger": "Faim",
   "status_happiness": "Bonheur",

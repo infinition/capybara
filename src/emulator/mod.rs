@@ -352,14 +352,26 @@ impl Machine {
     /// pas encore est accepte : c'est une partie neuve, qui s'ecrira des que le
     /// jeu sauvegardera.
     pub fn ouvrir_sauvegarde(&mut self, chemin: std::path::PathBuf) -> Result<bool, String> {
-        let existe = chemin.exists();
-        if existe {
-            sauvegarde::Sauvegarde::lire(&chemin)?.appliquer(self);
-        } else {
-            // Emplacement neuf : la flash doit repartir de l'image du dump.
-            // Sans cela la partie neuve heritait de ce que la precedente avait
-            // ecrit, et l'ecran ne changeait pas.
-            self.bus.flash.revenir_a_la_reference();
+        // Lire et valider avant de toucher à la partie encore ouverte.
+        let existe = chemin.try_exists().map_err(|e| e.to_string())?;
+        let source = existe.then(|| sauvegarde::Sauvegarde::lire(&chemin)).transpose()?;
+        let flash = &mut self.bus.flash;
+        if let Some(sav) = &source {
+            if sav.pages.iter().any(|(&n, page)| {
+                n >= flash.data.len().div_ceil(etat::PAGE_FLASH)
+                    || page.len() != etat::PAGE_FLASH.min(flash.data.len() - n * etat::PAGE_FLASH)
+            }) {
+                return Err(std::io::Error::from(std::io::ErrorKind::InvalidData).to_string());
+            }
+        }
+        // Les sauvegardes ne contiennent que les différences avec le dump.
+        if flash.reference.is_empty() {
+            flash.figer_reference();
+        }
+        flash.revenir_a_la_reference();
+        self.cpu.oublier_le_cache();
+        if let Some(sav) = source {
+            sav.appliquer(self);
         }
         self.revision_ecrite = self.bus.flash.revision;
         self.sauvegarde_active = Some(chemin);

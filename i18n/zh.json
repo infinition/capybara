@@ -1,4 +1,7 @@
 {
+  "save.write_error": "保存失败。请检查磁盘后重试。",
+  "save.partner_conflict": "此存档已在主机上打开。",
+  "save.partner_error": "无法保存伙伴存档。连接仍保持打开。",
   "app_title": "Capybara",
   "status_hunger": "饱腹",
   "status_happiness": "心情",

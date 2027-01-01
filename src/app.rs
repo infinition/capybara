@@ -669,11 +669,23 @@ impl TamagotchiApp {
         };
     }
 
+    fn invalider_session(&mut self) {
+        self.sram_miroir_base = None;
+        self.espace.action_bonus = None;
+        self.espace.credit = None;
+        self.espace.saisie_gp.clear();
+        self.espace.confirmation = None;
+        self.espace.partenaires_cle.clear();
+    }
+
     /// Suit un emplacement et y verse la partie qu'il contient.
     ///
     /// Un emplacement inconnu est accepte : c'est une partie neuve, qui
     /// s'ecrira des que le jeu sauvegardera.
     fn ouvrir_emplacement(&mut self, nom: String) {
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         self.veille = Default::default();
         self.ancre_allure = None;
         let Some(empreinte) = self.machine.empreinte.clone() else {
@@ -731,6 +743,7 @@ impl TamagotchiApp {
         self.espace.credit=None;
         self.espace.secours=false;
         self.espace.images=false;
+        self.invalider_session();
         self.emplacement_choisi = nom;
         crate::emulator::sauvegarde::retenir_emplacement(
             &empreinte,
@@ -751,6 +764,9 @@ impl TamagotchiApp {
     /// le processeur a zero. Si le nom existe deja, il conserve le comportement
     /// annonce par l'interface et ouvre cet emplacement.
     fn creer_emplacement_depuis_partie_courante(&mut self, nom: String) {
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         let nom = nettoyer_nom(&nom);
         if nom.is_empty() {
             return;
@@ -772,6 +788,7 @@ impl TamagotchiApp {
         self.espace.credit=None;
         self.espace.secours=false;
         self.espace.images=false;
+        self.invalider_session();
         self.emplacement_choisi = nom;
         crate::emulator::sauvegarde::retenir_emplacement(
             &empreinte,
@@ -908,6 +925,9 @@ impl TamagotchiApp {
     }
 
     fn load_firmware(&mut self, path: std::path::PathBuf) {
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         self.veille = Default::default();
         self.ancre_allure = None;
         let nouveau_chemin = path.to_string_lossy().to_string();
@@ -932,6 +952,9 @@ impl TamagotchiApp {
         self.historique.vider();
         match self.machine.load_firmware_file(&path) {
             Ok(report) => {
+                self.reprises.fermer();
+                self.emplacement_choisi.clear();
+                self.invalider_session();
                 self.load_path_input = nouveau_chemin;
                 self.mode_applique = None;
                 // La texture de l'ecran n'est pas relachee ici : elle est
@@ -1112,6 +1135,7 @@ impl TamagotchiApp {
             || !self.maintenus.is_empty()
             || self.encodeur.actif();
         if reveil_demande && self.machine.reveiller_par_broche() {
+            self.invalider_session();
             // Le reset remet le compteur de cycles a zero. Les echeances des
             // impulsions appartenaient a l'ancien compteur et resteraient
             // sinon actives pendant une duree demesuree.
@@ -1150,6 +1174,7 @@ impl TamagotchiApp {
             Some(etat) => {
                 let cycles = etat.cycles;
                 self.machine.restaurer(&etat);
+                self.invalider_session();
                 self.appuis.clear();
                 self.maintenus.clear();
                 self.tenus_distants.clear();
@@ -1182,6 +1207,7 @@ impl TamagotchiApp {
             return "Charge d'abord le dump de flash correspondant.".to_string();
         }
         self.machine.restaurer(&etat);
+        self.invalider_session();
         self.machine.periph.display.dirty = true;
         self.appuis.clear();
         self.maintenus.clear();
@@ -1841,6 +1867,9 @@ impl TamagotchiApp {
 
     /// Efface un emplacement, apres confirmation.
     fn supprimer_l_emplacement(&mut self, nom: String) {
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         let Some(empreinte) = self.machine.empreinte.clone() else {
             return;
         };
@@ -1851,6 +1880,7 @@ impl TamagotchiApp {
         // nouvelle partie redemarre, et elle demande un nom avant.
         let c_etait_la_partie_ouverte = self.emplacement_choisi == nom;
         if c_etait_la_partie_ouverte {
+            self.invalider_session();
             self.machine.fermer_sauvegarde();
             self.reprises.fermer();
             self.emplacement_choisi.clear();
@@ -1884,6 +1914,9 @@ impl TamagotchiApp {
     }
 
     fn renommer(&mut self, nom: String) {
+        if !self.arreter_partenaire(true) {
+            return;
+        }
         use crate::emulator::sauvegarde as saves;
         let Some(emp) = self.machine.empreinte.clone() else { return; };
         let avant = &self.emplacement_choisi;
@@ -1905,6 +1938,7 @@ impl TamagotchiApp {
         self.espace.vues.clear();
         self.espace.confirmation = None;
         saves::retenir_emplacement(&emp, &nom);
+        self.invalider_session();
         self.emplacement_choisi = nom;
         self.rafraichir_emplacements();
         self.retenir_la_partie();
@@ -2088,6 +2122,7 @@ impl TamagotchiApp {
             .map(|p| p.quand.format("%H:%M").to_string())
             .unwrap_or_default();
         self.machine.restaurer(&etat);
+        self.invalider_session();
         self.sram_miroir_base = None;
         let horloge_synchro = sync_horloge && self.synchroniser_horloge_apres_restauration();
         self.machine.periph.display.dirty = true;
@@ -2637,6 +2672,16 @@ impl eframe::App for TamagotchiApp {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && (!self.arreter_partenaire(true) || self.machine.ecrire_sauvegarde().is_err())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.partenaire.is_none() {
+                self.espace.erreur = Some(self.i18n.t("save.write_error"));
+            }
+            self.vitesse = 0.;
+            return;
+        }
         if let Some(rect) = ctx.input(|input| input.viewport().outer_rect) {
            self.last_window_position = Some(rect.min);
         }
