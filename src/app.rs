@@ -3757,14 +3757,7 @@ impl eframe::App for TamagotchiApp {
             // Les broches tenues sont relachees : sans cela un bouton reste
             // enfonce au moment ou le menu s'ouvre le resterait pour toujours.
             self.maintenus.clear();
-            // Seul le mode temps réel suit la montre pendant une suspension.
-        if let Some(duree) = self.veille.intervalle(
-            std::time::SystemTime::now(), self.machine.is_running && self.vitesse == 1.0,
-        ) {
-            self.machine.periph.snsys.avancer_horloge(duree);
-            self.ancre_allure = None;
-        }
-        self.appliquer_entrees();
+            self.appliquer_entrees();
         }
         // Une touche attendue pour un remappage est prise ici, avant que le
         // reste ne la lise : sans cela, la frappe qui choisit le bouton A
