@@ -33,7 +33,7 @@ pub(super) fn etat(scene: &str) -> Option<&'static str> {
     }
 }
 impl Vue {
-    fn lire(
+    pub(super) fn lire(
         ctx: &Context,
         path: &Path,
         mut scene: Option<u16>,
@@ -57,21 +57,34 @@ impl Vue {
             image: illustrations::texture(ctx, &image, 320),
         }
     }
-    fn afficher(&self, ui: &mut Ui, i: &I18n) {
+    pub(super) fn etat(
+        &self,
+        table: Option<&crate::emulator::scenes::TableScenes>,
+    ) -> Option<&'static str> {
+        table?
+            .observation(self.scene?, self.precedente)
+            .and_then(etat)
+    }
+    fn afficher(&self, ui: &mut Ui, i: &I18n) -> egui::Response {
         if let Some(t) = &self.image {
             let size = t.size_vec2();
             let ratio = size / size.max_elem();
-            ui.add(egui::Image::new((t.id(), ratio * 72.)).corner_radius(8))
+            let rep = ui.add(
+                egui::Image::new((t.id(), ratio * 72.))
+                    .corner_radius(8)
+                    .sense(egui::Sense::click()),
+            );
+            rep.on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_ui(|ui| {
                     ui.image((
                         t.id(),
-                        ratio * ui.ctx().screen_rect().width().min(288.) * 0.9,
+                        ratio * ui.ctx().screen_rect().width().min(286.) * 0.88,
                     ));
-                });
+                })
         } else {
-            let (r, _) = ui.allocate_exact_size(vec2(72., 62.), egui::Sense::hover());
+            let (r, rep) = ui.allocate_exact_size(vec2(72., 62.), egui::Sense::click());
             ui.painter()
-                .rect_filled(r, 10, Color32::from_rgb(233, 231, 247));
+                .rect_filled(r, 10, Color32::from_rgb(24, 25, 45));
             ui.painter().text(
                 r.center(),
                 egui::Align2::CENTER_CENTER,
@@ -79,6 +92,7 @@ impl Vue {
                 egui::FontId::proportional(11.),
                 GRIS,
             );
+            rep
         }
     }
 }
@@ -162,7 +176,12 @@ impl TamagotchiApp {
                             v.note = old;
                             self.espace.erreur = Some(self.i18n.t("save.failed"));
                         }
-                        ui.small(self.i18n.t("save.manualshort"));
+                        if let Some(k) = self.scene_actuelle().and_then(etat) {
+                            ui.strong(self.i18n.t(k))
+                                .on_hover_text(self.i18n.t("save.automatic"));
+                        } else {
+                            ui.small(self.i18n.t("save.notknown"));
+                        }
                     }
                 });
             }
@@ -190,6 +209,8 @@ impl TamagotchiApp {
                     .clicked()
             {
                 self.espace.secours = !self.espace.secours;
+                self.espace.apercu = None;
+                self.espace.confirmation = None;
                 self.espace.images = false;
             }
             ui.menu_button("•••", |ui| {
@@ -217,6 +238,7 @@ impl TamagotchiApp {
         }
         ui.checkbox(&mut self.espace.images, self.i18n.t("save.previewonly"));
         let mut action = None;
+        let mut survol = None;
         let mut ordre = (0..self.reprises.points().len()).rev().collect::<Vec<_>>();
         ordre.sort_by_key(|i| !self.reprises.points()[*i].protege);
         if self.espace.vues.len() > ordre.len() + 8 {
@@ -296,12 +318,31 @@ impl TamagotchiApp {
                         .vues
                         .get(&path)
                         .is_some_and(|v| ETATS[v.note] == "save.alive"));
+            if suggere && self.espace.apercu.is_none() {
+                self.espace.apercu = Some(fichier.clone());
+                ui.ctx().request_repaint();
+            }
             candidat |= suggere;
             ui.push_id(fichier, |ui| {
                 carte(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         if let Some(v) = self.espace.vues.get(&path) {
-                            v.afficher(ui, &self.i18n);
+                            let rep = v.afficher(ui, &self.i18n);
+                            if rep.hovered() {
+                                survol = Some(fichier.clone());
+                            }
+                            if rep.clicked() {
+                                self.espace.confirmation = None;
+                                self.espace.apercu = Some(fichier.clone());
+                            }
+                            if self.espace.apercu.as_ref() == Some(fichier) {
+                                ui.painter().rect_stroke(
+                                    rep.rect.expand(3.),
+                                    10,
+                                    (2., VIOLET),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
                         } else {
                             ui.allocate_space(vec2(72., 62.));
                         }
@@ -348,7 +389,15 @@ impl TamagotchiApp {
                                         self.espace.erreur = Some(self.i18n.t("save.failed"));
                                     }
                                 }
-                                if ui.button(self.i18n.t("save.restore")).clicked() {
+                                if ui
+                                    .button(self.i18n.t(if self.espace.secours {
+                                        "save.rescue"
+                                    } else {
+                                        "save.restore"
+                                    }))
+                                    .clicked()
+                                {
+                                    self.espace.apercu = Some(fichier.clone());
                                     self.espace.confirmation = Some((fichier.clone(), true));
                                 }
                                 if !point.protege && ui.button(self.i18n.t("save.lock")).clicked() {
@@ -399,6 +448,10 @@ impl TamagotchiApp {
                     });
                 })
             });
+        }
+        if survol != self.espace.survol {
+            self.espace.survol = survol;
+            ui.ctx().request_repaint();
         }
         if presents == 0 {
             info(

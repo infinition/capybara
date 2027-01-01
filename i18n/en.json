@@ -272,5 +272,13 @@
   "menu.sd": "SD card",
   "menu.export": "Export current state",
   "menu.appearance": "Display",
-  "menu.restore": "Restore…"
+  "menu.restore": "Restore…",
+  "gp.title": "Gotchi Points",
+  "gp.balance": "Current balance · {n} G",
+  "gp.confirm": "Change the balance from {n} G to {m} G?",
+  "gp.action": "Add points",
+  "gp.safe": "A protected checkpoint will be created first. Let the game save before quitting.",
+  "gp.done": "Balance changed to {n} G. Reopen the in-game balance screen to refresh it.",
+  "gp.wait": "Return to your Tama or open the player information screen to add points.",
+  "gp.unavailable": "Adding points is available only on the verified version of Neon Planets."
 }

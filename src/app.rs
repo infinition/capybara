@@ -639,6 +639,8 @@ impl TamagotchiApp {
     /// Charge un dump de flash et rend compte de ce qui s'est reellement passe.
     /// Relit la liste des emplacements de sauvegarde du dump charge.
     fn rafraichir_emplacements(&mut self) {
+        self.espace.apercu=None;
+        self.espace.survol=None;
         self.espace.vues.clear();
         self.emplacements = match &self.machine.empreinte {
             Some(e) => crate::emulator::sauvegarde::emplacements(e),
@@ -696,6 +698,9 @@ impl TamagotchiApp {
                 return;
             }
         }
+        self.espace.apercu=None;
+        self.espace.survol=None;
+        self.espace.credit=None;
         self.espace.secours=false;
         self.espace.images=false;
         self.emplacement_choisi = nom;
@@ -734,6 +739,9 @@ impl TamagotchiApp {
             self.status_msg = Some(format!("{} : {}", self.i18n.choisir("Sauvegarde non creee", "Save not created"), e));
             return;
         }
+        self.espace.apercu=None;
+        self.espace.survol=None;
+        self.espace.credit=None;
         self.espace.secours=false;
         self.espace.images=false;
         self.emplacement_choisi = nom;
@@ -1546,6 +1554,12 @@ impl TamagotchiApp {
 
     /// Dessine la coque et envoie ses commandes sur les broches.
     fn dessiner_la_console(&mut self, ctx: &Context, ui: &mut egui::Ui, zone: egui::Rect) {
+        self.rendre_console(ctx, ui, zone, None);
+    }
+
+    /// Une archive utilise sa propre texture et ne transmet aucune commande.
+    fn rendre_console(&mut self, ctx: &Context, ui: &mut egui::Ui, zone: egui::Rect, archive: Option<Option<&egui::TextureHandle>>) {
+        let lcd = archive.unwrap_or_else(||self.ecran.as_ref().filter(|_|self.machine.periph.display.is_enabled));
         // Les papiers sont deja composes, masque compris : le panneau n'a plus
         // qu'a les poser.
         let habits = crate::ui::lcd_panel::Habits {
@@ -1563,12 +1577,13 @@ impl TamagotchiApp {
             };
         let illustration = self.art.choix.as_ref().filter(|_|!self.machine.periph.display.my_lab);
         let commandes = if let Some((_,image))=illustration {
-            crate::ui::lcd_panel::coque_png(ui, zone, image, self.ecran.as_ref(), self.souris, boutons)
+            crate::ui::lcd_panel::coque_png(ui, zone, image, lcd, self.souris, boutons)
         } else {
             LcdPanel::render(ui, zone, &self.machine.periph.display, self.machine.periph.display.my_lab,
-                self.ecran.as_ref(),self.shell_color,self.angle_molette,&habits,boutons,self.souris)
+                lcd,self.shell_color,self.angle_molette,&habits,boutons,self.souris)
         };
 
+        if archive.is_some() { return; }
         self.silhouette = (commandes.contour.clone(), commandes.antenne);
 
         // Les commandes vont sur les vraies broches : bouton A en P0.9, B en
@@ -1799,6 +1814,8 @@ impl TamagotchiApp {
         }
         self.machine.sauvegarde_active = Some(saves::chemin(&emp, &nom));
         self.reprises.ouvrir(saves::dossier_reprises(&emp, &nom));
+        self.espace.apercu=None;
+        self.espace.survol=None;
         self.espace.vues.clear();
         self.espace.confirmation = None;
         saves::retenir_emplacement(&emp, &nom);
@@ -1960,6 +1977,9 @@ impl TamagotchiApp {
         }
         self.reprises.reprendre();
         self.vitesse=0.0;
+        self.espace.apercu=None;
+        self.espace.survol=None;
+        self.espace.credit=None;
         self.espace.secours=false;
         self.espace.confirmation=None;
         let quand = self
@@ -2460,7 +2480,13 @@ impl TamagotchiApp {
                     self.dessiner_la_console(ctx, ui, zone);
                 }
 
-                egui::Popup::context_menu(&fond).show(|ui|{
+                egui::Popup::context_menu(&fond)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui|{
+                    ui.set_width((zone.width()-28.).clamp(90.,236.));
+                    ui.spacing_mut().item_spacing=egui::vec2(5.,4.);
+                    ui.spacing_mut().button_padding=egui::vec2(7.,4.);
+                    ui.spacing_mut().interact_size.y=22.;
                     egui::ScrollArea::vertical().max_height((zone.height()-24.).max(60.)).show(ui,|ui|{
                         self.menu_jeu(ui);
                     });
@@ -2972,3 +2998,6 @@ mod bureau;
 mod couches;
 mod outils;
 mod parties;
+
+mod raccourcis;
+mod portefeuille;

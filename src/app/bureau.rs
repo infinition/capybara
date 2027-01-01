@@ -4,18 +4,22 @@ use egui::{pos2, vec2, Align2, CornerRadius, FontId, Frame, Rect, RichText, Sens
 use std::path::{Path, PathBuf};
 use Onglet::*;
 
-pub(super) const ENCRE: Color32 = Color32::from_rgb(49, 43, 78);
-pub(super) const VIOLET: Color32 = Color32::from_rgb(100, 70, 202);
-pub(super) const GRIS: Color32 = Color32::from_rgb(103, 98, 130);
-const FOND: Color32 = Color32::from_rgb(248, 247, 254);
-const PALE: Color32 = Color32::from_rgb(237, 232, 255);
-const MENTHE: Color32 = Color32::from_rgb(211, 246, 234);
-const TRAIT: Color32 = Color32::from_rgb(226, 222, 241);
-const BLANC: Color32 = Color32::WHITE;
-const SOMBRE: Color32 = Color32::from_rgb(29, 109, 91);
+pub(super) const ENCRE: Color32 = Color32::from_rgb(245, 244, 255);
+pub(super) const VIOLET: Color32 = Color32::from_rgb(192, 170, 255);
+pub(super) const GRIS: Color32 = Color32::from_rgb(184, 183, 212);
+const FOND: Color32 = Color32::from_rgb(19, 20, 34);
+const PALE: Color32 = Color32::from_rgb(54, 51, 83);
+const MENTHE: Color32 = Color32::from_rgb(28, 67, 68);
+const TRAIT: Color32 = Color32::from_rgb(59, 59, 84);
+const SURFACE: Color32 = Color32::from_rgb(32, 33, 53);
+const VERT: Color32 = Color32::from_rgb(122, 236, 201);
 
 #[derive(Default)]
 pub(super) struct Espace {
+    pub apercu: Option<String>,
+    pub survol: Option<String>,
+    pub credit: Option<(u32, u32)>,
+    pub information: Option<String>,
     pub taille: Option<egui::Vec2>,
     pub avant: Option<(ShellColor, crate::gui::fond::Habillage)>,
     pub vues: std::collections::HashMap<PathBuf, super::parties::Vue>,
@@ -34,14 +38,14 @@ impl Espace {
     }
 }
 pub(super) fn style(ctx: &Context) {
-    ctx.set_theme(egui::Theme::Light);
+    ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut(|s| {
-        let mut v = egui::Visuals::light();
+        let mut v = egui::Visuals::dark();
         v.override_text_color = Some(ENCRE);
         v.panel_fill = FOND;
-        v.window_fill = BLANC;
-        v.extreme_bg_color = BLANC;
-        v.selection.bg_fill = Color32::from_rgb(215, 204, 255);
+        v.window_fill = SURFACE;
+        v.extreme_bg_color = FOND;
+        v.selection.bg_fill = Color32::from_rgb(77, 61, 123);
         v.selection.stroke = Stroke::new(1.5f32, VIOLET);
         v.hyperlink_color = VIOLET;
         v.widgets.active.fg_stroke = Stroke::new(1.6f32, ENCRE);
@@ -49,8 +53,8 @@ pub(super) fn style(ctx: &Context) {
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0f32, ENCRE);
         for (mode, bg) in [
             (&mut v.widgets.inactive, PALE),
-            (&mut v.widgets.hovered, Color32::from_rgb(223, 215, 255)),
-            (&mut v.widgets.active, Color32::from_rgb(209, 194, 255)),
+            (&mut v.widgets.hovered, Color32::from_rgb(72, 65, 110)),
+            (&mut v.widgets.active, Color32::from_rgb(90, 75, 141)),
             (&mut v.widgets.open, PALE),
         ] {
             mode.bg_fill = bg;
@@ -77,7 +81,7 @@ pub(super) fn style(ctx: &Context) {
 }
 pub(super) fn carte(ui: &mut Ui, contenu: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .fill(BLANC)
+        .fill(SURFACE)
         .stroke((1., TRAIT))
         .corner_radius(18)
         .inner_margin(if ui.available_width() < 380. { 12 } else { 18 })
@@ -92,7 +96,7 @@ pub(super) fn bouton(ui: &mut Ui, t: String) -> bool {
             RichText::new(t)
                 .size(16.)
                 .family(egui::FontFamily::Name("titre".into()))
-                .color(BLANC),
+                .color(FOND),
         )
         .fill(VIOLET)
         .corner_radius(12)
@@ -121,7 +125,7 @@ pub(super) fn badge(ui: &mut Ui, t: String) {
                 RichText::new(t)
                     .family(egui::FontFamily::Name("titre".into()))
                     .color(ENCRE)
-                    .color(SOMBRE)
+                    .color(VERT)
                     .size(13.),
             );
         });
@@ -132,46 +136,33 @@ fn etoile(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32) {
     }
 }
 fn mascotte(p: &egui::Painter, r: Rect) {
-    // Un capybara en pixels et sa petite mandarine.
-    let lignes = [
-        "       gg       ",
-        "      goo       ",
-        "  ##  ooo   ##  ",
-        " #bb###### #bb# ",
-        " #dddddddddddb# ",
-        " #bdbbbbbbbbd#  ",
-        " #bb#bbbb#bbb#  ",
-        "#bbb#bbbb#bbbb# ",
-        "#bppbffffbbppb# ",
-        "#bbbff##ffbbbb# ",
-        "#bbbffffffbbbb# ",
-        " #bbbffffbbbb#  ",
-        "  ##bbbbbbb##   ",
-        "    #######     ",
-    ];
-    let z = (r.width() / 16.).min(r.height() / 14.);
-    for (y, l) in lignes.iter().enumerate() {
-        for (x, c) in l.bytes().enumerate() {
-            let color = match c {
-                b'#' => ENCRE,
-                b'b' => Color32::from_rgb(215, 146, 91),
-                b'd' => Color32::from_rgb(246, 180, 118),
-                b'f' => Color32::from_rgb(255, 215, 161),
-                b'o' => Color32::from_rgb(255, 144, 61),
-                b'g' => SOMBRE,
-                b'p' => Color32::from_rgb(249, 136, 127),
-                _ => continue,
-            };
-            p.rect_filled(
-                Rect::from_min_size(
-                    r.min + vec2(x as f32, y as f32) * z,
-                    vec2(z + 0.25, z + 0.25),
-                ),
-                0,
-                color,
+    let id = egui::Id::new("capybara.logo");
+    let texture = p
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let im = image::load_from_memory(include_bytes!("../../assets/icone.png"))
+                .expect("icone.png")
+                .thumbnail(144, 144)
+                .into_rgba8();
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [im.width() as usize, im.height() as usize],
+                im.as_raw(),
             );
-        }
-    }
+            let t = p
+                .ctx()
+                .load_texture("capybara", image, egui::TextureOptions::LINEAR);
+            p.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        });
+    let dim = texture.size_vec2();
+    let dest = Rect::from_center_size(r.center(), dim * (r.size() / dim).min_elem());
+    p.image(
+        texture.id(),
+        dest,
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }
 fn icone(ui: &Ui, centre: egui::Pos2, id: Onglet, c: Color32) {
     let p = ui.painter();
@@ -280,7 +271,7 @@ pub(super) fn vignette(ui: &Ui, r: Rect, coque: ShellColor, lab: bool) {
     if lab {
         p.rect_filled(rect(0., 2., 101., 72.), 12. * z, pal.ombre);
         p.rect_filled(rect(0., -1., 101., 72.), 12. * z, pal.corps);
-        p.rect_filled(rect(0., -6., 82., 49.), 6. * z, ENCRE);
+        p.rect_filled(rect(0., -6., 82., 49.), 6. * z, FOND);
     } else {
         let forme = |dy: f32| {
             (0..64)
@@ -326,11 +317,15 @@ pub(super) fn vignette(ui: &Ui, r: Rect, coque: ShellColor, lab: bool) {
             ));
         }
         p.rect_filled(rect(-3., 2., 61., 53.), 10. * z, pal.motif);
-        p.rect_filled(rect(-3., 2., 48., 44.), 6. * z, ENCRE);
+        p.rect_filled(rect(-3., 2., 48., 44.), 6. * z, FOND);
     }
     let x = if lab { 0. } else { -3. };
     let y = if lab { -6. } else { 2. };
-    p.rect_filled(rect(x, y, if lab { 76. } else { 43. }, 39.), 4. * z, MENTHE);
+    p.rect_filled(
+        rect(x, y, if lab { 76. } else { 43. }, 39.),
+        4. * z,
+        Color32::from_rgb(202, 239, 237),
+    );
     mascotte(p, rect(x, y, 31., 27.));
     for i in -1..=1 {
         p.circle_filled(
@@ -371,6 +366,10 @@ impl TamagotchiApp {
             Mode::Inspection
         };
         self.onglet = o;
+        self.espace.apercu = None;
+        self.espace.survol = None;
+        self.espace.credit = None;
+        self.espace.information = None;
         self.capture_touche = None;
         self.espace.confirmation = None;
         if o != Sauvegardes {
@@ -387,54 +386,49 @@ impl TamagotchiApp {
             self.uart_bridge.refresh_ports();
         }
     }
-    pub(super) fn menu_jeu(&mut self, ui: &mut Ui) {
-        ui.set_max_width(208.);
-        for o in [Accueil, Sauvegardes, Personnalisation, Console, Commandes] {
-            if ui.button(self.i18n.t(libelle(o))).clicked() {
-                self.aller(o);
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui
-            .button(self.i18n.t(if self.vitesse == 0. {
-                "home.time"
-            } else {
-                "lab.pause"
-            }))
-            .clicked()
+    fn jouer(&mut self, ui: &mut Ui, compact: bool) {
+        let actif = self.machine.is_running;
+        let largeur = if compact { 78. } else { ui.available_width() };
+        let (r, rep) = ui.allocate_exact_size(
+            vec2(largeur, if compact { 34. } else { 43. }),
+            Sense::click(),
+        );
+        let label = self.i18n.t("nav.play");
+        rep.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, actif, &label));
+        let fond = if !actif {
+            PALE
+        } else if rep.hovered() || rep.has_focus() {
+            Color32::from_rgb(212, 197, 255)
+        } else {
+            VIOLET
+        };
+        ui.painter().rect_filled(r, 12, fond);
+        let couleur = if actif { FOND } else { GRIS };
+        let texte = ui.painter().layout_no_wrap(
+            label,
+            FontId::new(
+                if compact { 14. } else { 17. },
+                egui::FontFamily::Name("titre".into()),
+            ),
+            couleur,
+        );
+        let c = r.center() - vec2(texte.size().x / 2. + 5., 0.);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![c + vec2(-4., -6.), c + vec2(6., 0.), c + vec2(-4., 6.)],
+            couleur,
+            Stroke::NONE,
+        ));
+        ui.painter()
+            .galley(c + vec2(12., -texte.size().y / 2.), texte, couleur);
+        if actif
+            && rep
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
         {
-            self.vitesse = if self.vitesse == 0. { 1. } else { 0. };
-            self.ancre_allure = None;
-            self.veille = Default::default();
-            ui.close();
-        }
-        if ui
-            .checkbox(&mut self.audio.enabled, self.i18n.t("prefs.audio"))
-            .changed()
-        {
-            self.retenir_la_partie();
-        }
-        if ui
-            .checkbox(&mut self.screen_only, self.i18n.t("prefs.only"))
-            .changed()
-        {
-            self.mode_applique = None;
-            ui.close();
-        }
-        if ui
-            .checkbox(&mut self.toujours_devant, self.i18n.t("prefs.top"))
-            .changed()
-        {
-            self.mode_applique = None;
-            ui.close();
-        }
-        if ui.button(self.i18n.t("save.take")).clicked() {
-            self.poser_un_point();
-            ui.close();
-        }
-        if ui.button(self.i18n.choisir("Fermer", "Close")).clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            self.capture_touche = None;
+            self.espace.apercu = None;
+            self.espace.survol = None;
+            self.mode = Mode::Jeu;
         }
     }
     fn nav(&mut self, ui: &mut Ui, compact: bool) {
@@ -505,44 +499,47 @@ impl TamagotchiApp {
             SidePanel::left("nav")
                 .resizable(false)
                 .exact_width(206.)
-                .frame(Frame::new().fill(BLANC).inner_margin(14))
+                .frame(Frame::new().fill(SURFACE).inner_margin(14))
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 5.;
-                        ui.add_space(10.);
-                        ui.horizontal(|ui| {
-                            ui.add_space(4.);
-                            let (r, _) = ui.allocate_exact_size(vec2(38., 36.), Sense::hover());
-                            mascotte(ui.painter(), r);
-                            ui.label(
-                                RichText::new(self.i18n.t("nav.title"))
-                                    .family(egui::FontFamily::Name("titre".into()))
-                                    .color(ENCRE)
-                                    .size(22.),
-                            );
-                        });
-                        ui.add_space(14.);
-                        self.nav(ui, false);
-                        ui.add_space((ui.available_height() - 72.).max(12.));
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.);
-                            ui.label(
-                                RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                                    .color(GRIS)
-                                    .size(13.),
-                            );
-                            if matches!(self.maj.etat(), crate::maj::EtatMaj::Disponible { .. })
-                                && ui.small_button(self.i18n.t("home.update")).clicked()
-                            {
-                                self.aller(Aide);
-                            }
-                        });
+                    ui.spacing_mut().item_spacing.y = 5.;
+                    ui.add_space(10.);
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.);
+                        let (r, _) = ui.allocate_exact_size(vec2(40., 46.), Sense::hover());
+                        mascotte(ui.painter(), r);
+                        ui.label(
+                            RichText::new(self.i18n.t("nav.title"))
+                                .family(egui::FontFamily::Name("titre".into()))
+                                .color(ENCRE)
+                                .size(22.),
+                        );
                     });
+                    ui.add_space(14.);
+                    self.jouer(ui, false);
+                    egui::ScrollArea::vertical()
+                        .id_salt("navigation")
+                        .show(ui, |ui| {
+                            self.nav(ui, false);
+                            ui.add_space((ui.available_height() - 72.).max(12.));
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.);
+                                ui.label(
+                                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                        .color(GRIS)
+                                        .size(13.),
+                                );
+                                if matches!(self.maj.etat(), crate::maj::EtatMaj::Disponible { .. })
+                                    && ui.small_button(self.i18n.t("home.update")).clicked()
+                                {
+                                    self.aller(Aide);
+                                }
+                            });
+                        });
                 });
         } else {
             TopBottomPanel::top("compact")
-                .frame(Frame::new().fill(BLANC).inner_margin(8))
+                .frame(Frame::new().fill(SURFACE).inner_margin(8))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.menu_button(self.i18n.t("nav.menu"), |ui| {
@@ -553,7 +550,12 @@ impl TamagotchiApp {
                         });
                         let (r, _) = ui.allocate_exact_size(vec2(30., 28.), Sense::hover());
                         mascotte(ui.painter(), r);
-                        ui.strong(self.i18n.t("nav.title"));
+                        if ui.available_width() > 181. {
+                            ui.strong(self.i18n.t("nav.title"));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            self.jouer(ui, true)
+                        });
                     });
                 });
         }
@@ -595,18 +597,6 @@ impl TamagotchiApp {
                                         }
                                     }
                                 });
-                        } else if self.machine.is_running
-                            && ui.available_width() > 87.
-                            && ui
-                                .button(
-                                    RichText::new(self.i18n.t("nav.play"))
-                                        .family(egui::FontFamily::Name("titre".into()))
-                                        .color(ENCRE)
-                                        .color(VIOLET),
-                                )
-                                .clicked()
-                        {
-                            self.mode = Mode::Jeu;
                         }
                     });
                 });
@@ -616,7 +606,7 @@ impl TamagotchiApp {
                         if ui.button("×").clicked() {
                             self.espace.erreur = None;
                         }
-                        ui.colored_label(Color32::from_rgb(158, 45, 63), msg);
+                        ui.colored_label(Color32::from_rgb(255, 156, 169), msg);
                     });
                 }
                 if self.vitesse == 0. {
@@ -628,6 +618,28 @@ impl TamagotchiApp {
                             self.veille = Default::default();
                         }
                     });
+                }
+                let avec_console =
+                    !matches!(o, Accueil | Personnalisation) && self.machine.empreinte.is_some();
+                if avec_console {
+                    let zone = ui.available_rect_before_wrap();
+                    if zone.width() >= 720. && zone.height() >= 346. {
+                        let largeur = (zone.width() * 0.31).clamp(224., 342.);
+                        let droite =
+                            Rect::from_min_max(pos2(zone.right() - largeur, zone.top()), zone.max);
+                        let mut panneau = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(droite)
+                                .id_salt("console-droite"),
+                        );
+                        self.moniteur(&mut panneau, false);
+                        ui.set_max_width(zone.width() - largeur - 18.);
+                    } else if zone.height() > 246. {
+                        self.moniteur(ui, true);
+                    }
+                }
+                if let Some(message) = &self.espace.information {
+                    badge(ui, message.clone());
                 }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -663,21 +675,28 @@ impl TamagotchiApp {
 
 fn ciel(ui: &Ui, r: Rect) {
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    p.rect_filled(r, 22, Color32::from_rgb(220, 244, 246));
+    let nuit = Color32::from_rgb(42, 40, 82);
+    p.rect_filled(r, 22, nuit);
     let pt = |x, y| r.min + vec2(r.width() * x, r.height() * y);
-    for (x, y, rayon) in [(0.56, 0.27, 12.), (0.94, 0.47, 14.), (0.41, 0.8, 9.)] {
-        let c = pt(x, y);
-        for (dx, dy, k) in [(-1., 0., 0.88), (0., -0.42, 1.15), (1., 0., 0.8)] {
+    let lune = pt(0.905, 0.22);
+    let rayon = (r.height() * 0.067).clamp(7., 19.);
+    p.circle_filled(lune, rayon * 1.6, Color32::from_white_alpha(6));
+    p.circle_filled(lune, rayon, Color32::from_rgb(255, 221, 159));
+    p.circle_filled(lune - vec2(0.34, 0.3) * rayon, rayon * 0.88, nuit);
+    for j in 0..40 {
+        let x = 0.035 + ((j * 37) % 97) as f32 * 0.0095;
+        let y = 0.07 + ((j * 67 + 4) % 101) as f32 * 0.0084;
+        if x > 0.46 || y < 0.11 || y > 0.86 {
             p.circle_filled(
-                c + vec2(dx, dy) * rayon,
-                k * rayon,
-                Color32::from_white_alpha(210),
+                pt(x, y),
+                if j % 4 == 0 { 1.6 } else { 0.95 },
+                Color32::from_white_alpha(108),
             );
         }
     }
     for (x, y, z) in [
         (0.51, 0.51, 7.),
-        (0.92, 0.17, 8.),
+        (0.83, 0.1, 6.),
         (0.6, 0.1, 4.),
         (0.88, 0.7, 5.),
         (0.46, 0.32, 4.),
@@ -685,8 +704,8 @@ fn ciel(ui: &Ui, r: Rect) {
         etoile(&p, pt(x, y), z, Color32::from_rgb(247, 173, 77));
     }
     for (x, y, k, col) in [
-        (0.64, 1.08, 0.23, Color32::from_rgb(170, 226, 209)),
-        (0.814, 1.14, 0.18, Color32::from_rgb(135, 207, 189)),
+        (0.64, 1.08, 0.23, Color32::from_rgb(74, 62, 133)),
+        (0.814, 1.14, 0.18, Color32::from_rgb(68, 87, 152)),
     ] {
         let points = (0..=52)
             .map(|j| {
@@ -707,7 +726,7 @@ fn ciel(ui: &Ui, r: Rect) {
         p.add(shape);
     }
     for (x, y) in [(0.56, 0.9), (0.92, 0.92), (0.97, 0.86)] {
-        etoile(&p, pt(x, y), 4., BLANC);
+        etoile(&p, pt(x, y), 4., VIOLET);
     }
 }
 fn colonnes(ui: &Ui, min: f32, max: usize) -> (usize, f32) {
@@ -721,7 +740,7 @@ fn tuile(ui: &mut Ui, w: f32, h: f32, actif: bool, label: &str) -> (Rect, egui::
     let (r, rep) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     rep.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, actif, label));
     ui.painter()
-        .rect_filled(r, 15, if actif { PALE } else { BLANC });
+        .rect_filled(r, 15, if actif { PALE } else { SURFACE });
     ui.painter().rect_stroke(
         r,
         15,
@@ -737,7 +756,7 @@ fn tuile(ui: &mut Ui, w: f32, h: f32, actif: bool, label: &str) -> (Rect, egui::
         ui.painter().circle_filled(c, 9., VIOLET);
         ui.painter().add(egui::Shape::line(
             vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(4., -3.)],
-            Stroke::new(1.8f32, BLANC),
+            Stroke::new(1.8f32, SURFACE),
         ));
     }
     (r, rep.on_hover_cursor(egui::CursorIcon::PointingHand))
@@ -758,9 +777,10 @@ impl TamagotchiApp {
             .add_filter(self.i18n.t("home.file"), &["bin", "rom", "dump", "raw"])
             .pick_file()
         {
-            self.load_firmware(sauvegarde::adopter_firmware(&p));
+            let cible = sauvegarde::adopter_firmware(&p);
+            self.load_firmware(cible.clone());
             self.espace.actualiser();
-            if self.machine.empreinte.is_none() {
+            if self.machine.empreinte.is_none() || self.load_path_input != cible.to_string_lossy() {
                 self.espace.erreur = self.status_msg.clone();
             }
         }
@@ -782,7 +802,7 @@ impl TamagotchiApp {
         let w = ui.available_width();
         let petit = w < 490.;
         let (r, _) =
-            ui.allocate_exact_size(vec2(w, if petit { 394. } else { 273. }), Sense::hover());
+            ui.allocate_exact_size(vec2(w, if petit { 426. } else { 288. }), Sense::hover());
         ciel(ui, r);
         let img = if petit {
             Rect::from_center_size(r.center_top() + vec2(0., 88.), vec2(168., 166.))
@@ -806,7 +826,7 @@ impl TamagotchiApp {
         };
         u.label(
             RichText::new(self.i18n.t(if pret { "home.banner" } else { "home.start" }))
-                .color(SOMBRE)
+                .color(VERT)
                 .size(12.)
                 .family(egui::FontFamily::Name("titre".into()))
                 .color(ENCRE)
@@ -859,7 +879,11 @@ impl TamagotchiApp {
                 self.espace.secours = true;
             }
         } else {
-            u.label(self.i18n.t("home.wait"));
+            u.label(self.i18n.t(if self.recherche_cle.is_some() {
+                "home.loading"
+            } else {
+                "home.wait"
+            }));
             if u.button(self.i18n.t("nav.more")).clicked() {
                 self.aller(Outils);
             }
@@ -878,6 +902,7 @@ impl TamagotchiApp {
                 self.espace.actualiser();
             }
         });
+        info(ui, self.i18n.t("home.importinfo"));
         let chemins = self.espace.liste.clone();
         if chemins.is_empty() {
             carte(ui, |ui| {
@@ -899,7 +924,7 @@ impl TamagotchiApp {
                                 self.art.choix.as_ref().unwrap().1.id(),
                                 image,
                                 Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
-                                BLANC,
+                                Color32::WHITE,
                             );
                         } else {
                             vignette(
@@ -1091,7 +1116,7 @@ impl TamagotchiApp {
                                         vec2(80., 77.),
                                     ),
                                     Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
-                                    BLANC,
+                                    Color32::WHITE,
                                 );
                             }
                             ui.painter().text(
@@ -1325,9 +1350,121 @@ impl TamagotchiApp {
                 self.dessiner_la_cle(ui);
             });
         });
+        self.portefeuille(ui);
         carte(ui, |ui| {
             titre(ui, self.i18n.t("prefs.remote"));
             self.serveur(ui);
         });
+    }
+}
+
+impl TamagotchiApp {
+    fn moniteur(&mut self, ui: &mut Ui, compact: bool) {
+        let selection = self
+            .espace
+            .confirmation
+            .as_ref()
+            .map(|(f, _)| f)
+            .or(self.espace.survol.as_ref())
+            .or(self.espace.apercu.as_ref());
+        let archive = selection
+            .and_then(|nom| {
+                self.reprises
+                    .points()
+                    .iter()
+                    .position(|p| p.fichier == *nom)
+            })
+            .and_then(|i| {
+                let p = &self.reprises.points()[i];
+                let date = p.quand.format(&self.i18n.t("save.date")).to_string();
+                let chemin = self.reprises.chemin_du_point(i)?;
+                let vue = self.espace.vues.get(&chemin)?;
+                Some((
+                    date,
+                    vue.image.clone(),
+                    vue.etat(self.table_scenes.as_ref()),
+                ))
+            });
+        let (legende, etat) = if let Some((date, image, etat)) = &archive {
+            (
+                date.clone(),
+                if image.is_none() {
+                    Some("save.off")
+                } else {
+                    *etat
+                },
+            )
+        } else {
+            (
+                edition(Path::new(&self.load_path_input)).0,
+                self.scene_actuelle().and_then(parties::etat),
+            )
+        };
+        let w = ui.available_width();
+        let h = if compact {
+            if ui.available_height() < 400. {
+                86.
+            } else {
+                125.
+            }
+        } else {
+            (w * 1.1).min(ui.available_height() - 132.)
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        ciel(ui, r);
+        let zone = if compact {
+            Rect::from_min_size(r.min + vec2(4., 4.), vec2(h - 8., h - 8.))
+        } else {
+            r.shrink(8.)
+        };
+        if let Some((_, image, _)) = &archive {
+            let mut enfant = ui.new_child(egui::UiBuilder::new().id_salt("archive").max_rect(zone));
+            enfant.set_clip_rect(ui.clip_rect().intersect(zone));
+            self.rendre_console(ui.ctx(), &mut enfant, zone, Some(image.as_ref()));
+        } else {
+            self.apercu_console(ui, zone);
+        }
+        let mut detail = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.horizontal_wrapped(|ui| {
+                badge(
+                    ui,
+                    self.i18n.t(if archive.is_some() {
+                        "save.preview"
+                    } else {
+                        "save.live"
+                    }),
+                );
+                if let Some(k) = etat {
+                    ui.strong(self.i18n.t(k))
+                        .on_hover_text(self.i18n.t("save.automatic"));
+                }
+            });
+            ui.add(egui::Label::new(RichText::new(legende).size(15.).color(ENCRE)).truncate());
+            if archive.is_some() {
+                if ui.button(self.i18n.t("save.return")).clicked() {
+                    self.espace.apercu = None;
+                    self.espace.survol = None;
+                    self.espace.confirmation = None;
+                }
+            } else if !compact {
+                ui.add(
+                    egui::Label::new(RichText::new(&self.emplacement_choisi).color(GRIS))
+                        .truncate(),
+                );
+                if !self.machine.periph.display.is_enabled {
+                    ui.small(self.i18n.t("home.activate"));
+                }
+            }
+        };
+        if compact {
+            let mut enfant = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(
+                r.min + vec2(h + 5., 6.),
+                r.max - vec2(6., 4.),
+            )));
+            detail(&mut enfant);
+        } else {
+            ui.vertical(detail);
+        }
     }
 }

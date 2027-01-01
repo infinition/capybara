@@ -272,5 +272,13 @@
   "menu.sd": "SD 卡",
   "menu.export": "导出当前状态",
   "menu.appearance": "显示",
-  "menu.restore": "恢复…"
+  "menu.restore": "恢复…",
+  "gp.title": "哥吉点数",
+  "gp.balance": "当前余额 · {n} G",
+  "gp.confirm": "余额从 {n} G 改为 {m} G？",
+  "gp.action": "添加点数",
+  "gp.safe": "添加前将创建受保护的恢复点。关闭前请等待游戏保存。",
+  "gp.done": "余额已改为 {n} G。重新打开游戏内余额页面以刷新。",
+  "gp.wait": "返回宠物界面或打开个人信息页面以添加点数。",
+  "gp.unavailable": "仅支持已验证的 Neon Planets 版本。"
 }

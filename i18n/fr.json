@@ -272,5 +272,13 @@
   "menu.sd": "Carte SD",
   "menu.export": "Exporter l’état actuel",
   "menu.appearance": "Affichage",
-  "menu.restore": "Restaurer…"
+  "menu.restore": "Restaurer…",
+  "gp.title": "Gotchi Points",
+  "gp.balance": "Solde actuel · {n} G",
+  "gp.confirm": "Passer de {n} G à {m} G ?",
+  "gp.action": "Ajouter les points",
+  "gp.safe": "Un point de retour sera protégé avant l’ajout. Laissez le jeu sauvegarder avant de fermer.",
+  "gp.done": "Solde modifié · {n} G. Rouvrez l’écran du solde dans le jeu pour l’actualiser.",
+  "gp.wait": "Revenez à la vue de votre Tama ou ouvrez ses informations pour ajouter des points.",
+  "gp.unavailable": "Ajout disponible uniquement sur la version vérifiée de Neon Planets."
 }
