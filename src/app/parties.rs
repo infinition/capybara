@@ -298,6 +298,9 @@ impl TamagotchiApp {
                             "bonus.healthy"
                         }),
                     );
+                    if resume.vivant && resume.nounou {
+                        badge(ui, self.i18n.t("bonus.sitter_active"));
+                    }
                     if resume.caca > 0 {
                         badge(
                             ui,

@@ -95,7 +95,7 @@ Recovery points (`.tamastate`) freeze the entire machine (core, RAM, flash and p
 
 **Bonus & Play.** A dedicated gameplay toolkit for your active save, automatically creating a protected recovery point before every change:
 
-- **General**: Gotchi Points (quick add or exact value, supported on both Paradise and My Lab), instant care & heal, trigger natural evolution, direct planet level control, direct revival of past Tamas, and a live **Species, Eyes & Body Colour editor** with real-time 64 x 64 ROM portrait preview.
+- **General**: Gotchi Points (quick add or exact value, supported on both Paradise and My Lab), instant care & heal, **Call / Dismiss Tama Sitter**, **Wake up / Put to sleep**, **Automatic life support** (live SRAM auto-care without restarting the console), trigger natural evolution, direct planet level control, direct revival of past Tamas, and a live **Species, Eyes & Body Colour editor** with real-time 64 x 64 ROM portrait preview.
 - **Fields & Stars**: view field residents and memorial stars with ROM portraits, swap your active adult with a resident, or move residents across fields.
 - **Items (Item Bag & ARC2 Lab Items)**: two dedicated sub-tabs. Manage your full Item Bag with ROM icons, or browse **ARC2 Lab Items** automatically scanned from your own local dumps (My Lab and Paradise, zero third-party assets bundled in Capybara). Install up to 40 distinct items, or open the **ARC2 Studio** to edit names, buy/sell prices, replace any sprite from a PNG image, install as a distinct new item or export `.bin`.
 - **Missions & Book**: all 22 missions displayed as visual cards with ROM sprites and live progress bars, plus the **Lab Log / Microscope (Lab Stickers)** gallery to toggle individual character stickers or unlock all in one click.
@@ -261,7 +261,7 @@ Les points de reprise (`.tamastate`) figent toute la machine : historique fin pe
 
 **Bonus & Jeu.** Un ensemble d'outils sûrs sur la partie en cours, toujours précédés d'un point de retour protégé :
 
-- **Général** : Gotchi Points (ajouts rapides ou montant exact, sur Paradise et My Lab), soins rapides, déclenchement d'évolution, niveau de planète, résurrection directe d'anciens Tamas, et **éditeur d'espèce, yeux et couleurs** avec aperçu 64 x 64 en direct.
+- **Général** : Gotchi Points (ajouts rapides ou montant exact, sur Paradise et My Lab), soins rapides, **Appeler / Faire partir la nounou**, **Réveiller / Endormir**, **Maintien en vie automatique** (auto-soin en direct en SRAM sans redémarrer la console), déclenchement d'évolution, niveau de planète, résurrection directe d'anciens Tamas, et **éditeur d'espèce, yeux et couleurs** avec aperçu 64 x 64 en direct.
 - **Champs & Étoiles** : résidents des champs et étoiles souvenirs avec miniatures ROM, échange (Swap) avec un adulte du champ, déplacement entre champs.
 - **Objets (Sac d'objets et Objets Labo ARC2)** : deux sous-onglets dédiés. Gérez votre sac avec les icônes ROM, ou parcourez les **Objets Labo ARC2** scannés automatiquement dans vos propres dumps locaux (My Lab et Paradise, aucun fichier tiers embarqué dans Capybara). Installez jusqu'à 40 objets distincts et utilisez l'**Atelier ARC2** pour personnaliser nom, prix et sprites depuis vos PNG ou exporter en `.bin`.
 - **Missions & Livre** : les 22 missions en cartes illustrées (sprites ROM + barres de progression), plus le **Carnet Labo / Microscope (Lab Stickers)** pour débloquer les vignettes par personnage ou tout débloquer en un clic.
@@ -367,7 +367,7 @@ Capybara 不附带任何固件、密钥或第三方图像音频素材，您需�
 - **悬浮游玩与固定图标右键菜单**：桌面无边框悬浮窗口，右键菜单顶部带有固定图标栏（主页、暂停/继续、缩放 `-`/`+`、仅画面、声音、置顶、最小化、关闭），无需滚屏即可直达常用操作。
 - **我的存档与 30 天恢复点历史**：存档列表与 `.tamastate` 恢复点均显示角色缩略图、名称、等级与状态；保留 12 小时精细记录外加 30 天每日自动快照，内置日历按天筛选（前一天/后一天）与受保护筛选。
 - **工坊与外观定制**：默认配备带动画按键与旋钮的插画外观（Paradise 插画由 `@katubug` 绘制，并配有 My Lab 专属插画外观），支持导入自定义 PNG 面板、下载精确尺寸 PNG 模板，以及调节 **面板不透明度** 与 **高光透明盖板** 反光效果；经典矢量外观依然保留。
-- **扩展与玩法（Bonus & Play）**：所有修改前自动创建受保护恢复点。涵盖 Gotchi Points（含 My Lab）、一键照料、触发进化、星球等级、物种/眼睛/配色实时编辑器、场地居民互换（Swap）与复活、道具背包与本地固件自动扫描的 **ARC2 实验室道具**（40 个独立槽位，内置 PNG 替换与名称/价格自定义工坊）、带 ROM 图标和进度条的 22 项任务、**实验室图鉴 / 显微镜贴纸（Lab Stickers）** 一键解锁、一键同步电脑时间，以及 `.ghost` 访客导入导出。
+- **扩展与玩法（Bonus & Play）**：所有修改前自动创建受保护恢复点。涵盖 Gotchi Points（含 My Lab）、一键照料、**呼叫/送走保姆**、**唤醒/哄睡**、**自动维持存活（后台实时照料不重启）**、触发进化、星球等级、物种/眼睛/配色实时编辑器、场地居民互换（Swap）与复活、道具背包与本地固件自动扫描的 **ARC2 实验室道具**（40 个独立槽位，内置 PNG 替换与名称/价格自定义工坊）、带 ROM 图标和进度条的 22 项任务、**实验室图鉴 / 显微镜贴纸（Lab Stickers）** 一键解锁、一键同步电脑时间，以及 `.ghost` 访客导入导出。
 - **本地互动 / 繁殖（Playdate & Breed）与 UART 串口**：内置内存虚拟连线，一键连接另一个本地 Paradise 存档或临时就绪访客副本进行约会互动、繁殖与送礼；同时保留 460800 波特 UART1 主机桥接（macOS/Linux 虚拟 PTY、Windows 虚拟 COM 串口对）与多机模式。
 - **截图录屏与局域网游玩**：支持 4 倍清晰 PNG 截图、GIF、带模拟游戏音频的 MP4 录制（需 FFmpeg），以及局域网浏览器遥控。
 

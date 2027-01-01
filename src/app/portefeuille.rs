@@ -256,6 +256,7 @@ impl TamagotchiApp {
         let tournait = self.machine.is_running;
         self.machine.reset();
         self.machine.is_running = tournait;
+        self.sram_miroir_base = None;
         self.historique.vider();
         self.veille = Default::default();
         self.ancre_allure = None;
@@ -358,6 +359,7 @@ impl TamagotchiApp {
         let tournait = self.machine.is_running;
         self.machine.reset();
         self.machine.is_running = tournait;
+        self.sram_miroir_base = None;
         true
     }
 
@@ -689,6 +691,12 @@ impl TamagotchiApp {
                                 "bonus.healthy"
                             }),
                         );
+                        if e.nounou {
+                            badge(ui, self.i18n.t("bonus.sitter_active"));
+                        }
+                        if self.maintien_auto {
+                            badge(ui, self.i18n.t("bonus.autocare_badge"));
+                        }
                         if e.caca > 0 {
                             badge(
                                 ui,
@@ -701,6 +709,7 @@ impl TamagotchiApp {
             });
             ui.add_space(4.);
             let peut_evoluer = e.vivant && (1..=4).contains(&e.stage);
+            let rtc = self.machine.periph.snsys.secondes;
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.care_btn")))
@@ -712,6 +721,69 @@ impl TamagotchiApp {
                     ) {
                         Ok(modif) => {
                             let msg = self.i18n.t("bonus.care_done");
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+                let lbl_nounou = self.i18n.t(if e.nounou {
+                    "bonus.sitter_dismiss"
+                } else {
+                    "bonus.sitter_call"
+                });
+                if ui
+                    .add_enabled(e.vivant, egui::Button::new(lbl_nounou))
+                    .clicked()
+                {
+                    let cible = !e.nounou;
+                    match compagnon::definir_nounou(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        cible,
+                        rtc,
+                    ) {
+                        Ok((modif, heure_ajustee)) => {
+                            let msg = self.i18n.t(if !cible {
+                                "bonus.sitter_dismissed"
+                            } else if heure_ajustee {
+                                "bonus.sitter_called_time"
+                            } else {
+                                "bonus.sitter_called"
+                            });
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+                if ui
+                    .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.wake_btn")))
+                    .clicked()
+                {
+                    match compagnon::definir_sommeil(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        false,
+                        rtc,
+                    ) {
+                        Ok(modif) => {
+                            let msg = self.i18n.t("bonus.wake_done");
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+                if ui
+                    .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.sleep_btn")))
+                    .clicked()
+                {
+                    match compagnon::definir_sommeil(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        true,
+                        rtc,
+                    ) {
+                        Ok(modif) => {
+                            let msg = self.i18n.t("bonus.sleep_done");
                             self.appliquer_modif_compagnon(modif, msg, false);
                         }
                         Err(err) => self.espace.erreur = Some(err),
@@ -739,6 +811,24 @@ impl TamagotchiApp {
                     btn_evo.on_disabled_hover_text(self.i18n.t("bonus.evolve_adult"));
                 }
             });
+
+            // Mode Maintien en vie automatique (en direct en SRAM, sans redemarrage).
+            ui.add_space(6.);
+            if ui
+                .checkbox(&mut self.maintien_auto, self.i18n.t("bonus.autocare_toggle"))
+                .changed()
+            {
+                self.retenir_la_partie();
+                if self.maintien_auto {
+                    crate::emulator::compagnon::maintenir_en_vie_sram(
+                        &self.machine.bus.flash.data,
+                        &mut self.machine.bus.sram.data,
+                        self.machine.edition,
+                        &mut self.sram_miroir_base,
+                    );
+                }
+            }
+            info(ui, self.i18n.t("bonus.autocare_help"));
 
             // Controle direct du niveau de planete (toujours visible en 1 clic).
             ui.add_space(4.);

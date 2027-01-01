@@ -563,6 +563,9 @@ pub struct DernierePartie {
     /// Synchroniser l'horloge avec le PC apres la restauration d'un point de reprise.
     #[serde(default = "vrai")]
     pub sync_horloge_apres_reprise: bool,
+    /// Maintien en vie automatique (auto-soin en direct en SRAM sur Paradise).
+    #[serde(default)]
+    pub maintien_auto: bool,
     #[serde(default)]
     pub screen_only: bool,
     #[serde(default = "screen_scale_default")]
@@ -635,6 +638,7 @@ impl Default for DernierePartie {
             ecran_bureau: false,
             pause_apres_reprise: false,
             sync_horloge_apres_reprise: true,
+            maintien_auto: false,
             screen_only: false,
             screen_scale: screen_scale_default(),
             toujours_devant: false,

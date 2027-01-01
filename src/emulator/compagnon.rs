@@ -467,7 +467,8 @@ fn appliquer_soins_page(page: &mut [u8], lay: &Layout) {
     let t = lay.tama;
     page[t + 0x1C] = 6;
     page[t + 0x1D] = 20;
-    page[t + 0x10] = 0;
+    // Preserve le bit 0 (Tama Sitter / nounou) tout en retirant les bits maladie.
+    page[t + 0x10] &= 0x01;
     page[t + 0x14] &= !0x10;
     page[lay.dirt] = 0;
     page[lay.poop..lay.poop + 2].fill(0);
@@ -481,6 +482,74 @@ fn appliquer_soins_page(page: &mut [u8], lay: &Layout) {
     for ev in [0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12] {
         effacer_evenement(page, t, ev);
     }
+}
+
+/// Retrouve dynamiquement l'adresse du miroir SRAM de la page de reglages
+/// Paradise active (valide sur les 4 familles sans adresse hardcodee).
+pub fn localiser_miroir_sram(flash: &[u8], sram: &[u8], edition: Edition) -> Option<usize> {
+    let lay = layout_pour(edition)?;
+    let active = lire_page_active(flash, lay)?;
+    let page = &active.page;
+    let id_bytes = page.get(lay.tama + 4..lay.tama + 6)?;
+    if id_bytes == [0, 0] || id_bytes == [0xFF, 0xFF] {
+        return None;
+    }
+    let fenetre_fin = 0x300usize.min(page.len());
+    let seuil = (fenetre_fin - 4) * 85 / 100;
+    let max_base = sram.len().checked_sub(PAGE_FLASH)?;
+    let mut base = 0usize;
+    while base <= max_base {
+        if sram[base + lay.tama + 4..base + lay.tama + 6] == *id_bytes
+            && sram[base + lay.level] == page[lay.level]
+        {
+            let identiques = (4..fenetre_fin)
+                .filter(|&i| sram[base + i] == page[i])
+                .count();
+            if identiques >= seuil {
+                return Some(base);
+            }
+        }
+        base += 4;
+    }
+    None
+}
+
+/// Maintient silencieusement le Tama en pleine sante directement dans le miroir
+/// SRAM en direct (sans redemarrage ni interruption d'ecran).
+pub fn maintenir_en_vie_sram(
+    flash: &[u8],
+    sram: &mut [u8],
+    edition: Edition,
+    cache_base: &mut Option<usize>,
+) -> bool {
+    let Some(lay) = layout_pour(edition) else {
+        return false;
+    };
+    let base_valide = cache_base.filter(|&b| {
+        b + PAGE_FLASH <= sram.len() && {
+            let id = lire_u16(&sram[b..b + PAGE_FLASH], lay.tama + 4).unwrap_or(0);
+            let st = (sram[b + lay.tama + 0x18] >> 2) & 7;
+            id > 0 && id < 0xFFFF && (2..=5).contains(&st)
+        }
+    });
+    let base = match base_valide {
+        Some(b) => b,
+        None => match localiser_miroir_sram(flash, sram, edition) {
+            Some(b) => {
+                *cache_base = Some(b);
+                b
+            }
+            None => return false,
+        },
+    };
+    let miroir = &mut sram[base..base + PAGE_FLASH];
+    let id = lire_u16(miroir, lay.tama + 4).unwrap_or(0);
+    let stage = (miroir[lay.tama + 0x18] >> 2) & 7;
+    if id == 0 || id == 0xFFFF || !(2..=5).contains(&stage) {
+        return false;
+    }
+    appliquer_soins_page(miroir, lay);
+    true
 }
 
 fn bit_page(page: &[u8], bit: usize) -> bool {
@@ -746,6 +815,7 @@ pub struct EtatParadise {
     pub erreurs_soin: u8,
     pub couleur_corps: u8,
     pub malade: u8,
+    pub nounou: bool,
     pub caca: u8,
     pub salete: u8,
     pub vivant: bool,
@@ -1048,6 +1118,7 @@ pub struct ResumeTama {
     pub bonheur: u8,
     pub age: u16,
     pub malade: u8,
+    pub nounou: bool,
     pub caca: u8,
     pub couleur_corps: u8,
     pub points: u32,
@@ -1104,6 +1175,7 @@ pub fn resumer_pages(
             bonheur: 0,
             age: 0,
             malade: 0,
+            nounou: false,
             caca: 0,
             couleur_corps: 0,
             points,
@@ -1146,7 +1218,9 @@ pub fn resumer_pages(
     let niveau = page[lay.level] & 15;
     let id = lire_u16(page, t + 4)?;
     let age = lire_u16(page, t + 0xC)?;
-    let malade = page[t + 0x10];
+    let brut_etat = page[t + 0x10];
+    let nounou = (brut_etat & 0x01) != 0;
+    let malade = brut_etat & !0x01;
     let stage = (page[t + 0x18] >> 2) & 7;
     let couleur_corps = page[t + 0x19] & 31;
     let faim = page[t + 0x1C];
@@ -1162,6 +1236,7 @@ pub fn resumer_pages(
         bonheur,
         age,
         malade,
+        nounou,
         caca,
         couleur_corps,
         points,
@@ -1188,7 +1263,9 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
     let niveau = p[lay.level] & 15;
     let id = lire_u16(p, t + 4)?;
     let age = lire_u16(p, t + 0xC)?;
-    let malade = p[t + 0x10];
+    let brut_etat = p[t + 0x10];
+    let nounou = (brut_etat & 0x01) != 0;
+    let malade = brut_etat & !0x01;
     let stage = (p[t + 0x18] >> 2) & 7;
     let couleur_corps = p[t + 0x19] & 31;
     let carburant = p[t + 0x1B];
@@ -1390,6 +1467,7 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
         erreurs_soin,
         couleur_corps,
         malade,
+        nounou,
         caca,
         salete,
         vivant,
@@ -1436,6 +1514,86 @@ pub fn soigner_et_combler(flash: &[u8], edition: Edition) -> Result<ModifFlash, 
         return Err("aucun Tama actif a soigner".into());
     }
     appliquer_soins_page(&mut page, lay);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+/// Active ou desactive la nounou native du jeu (Tama Sitter, bit 0 de tama+0x10).
+/// Lorsque la nounou est appelee en dehors de sa plage horaire (7h-19h), l'heure
+/// de la console est ajustee a 10h00 pour que le firmware la maintienne active.
+pub fn definir_nounou(
+    flash: &[u8],
+    edition: Edition,
+    actif: bool,
+    rtc_secondes: u32,
+) -> Result<(ModifFlash, bool), String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let id = lire_u16(&page, lay.tama + 4).unwrap_or(0);
+    let stage = (page[lay.tama + 0x18] >> 2) & 7;
+    if id == 0 || id == 0xFFFF || !(2..=5).contains(&stage) {
+        return Err("aucun Tama actif".into());
+    }
+    let mut heure_ajustee = false;
+    if actif {
+        page[lay.tama + 0x10] |= 0x01;
+        if let Some(mut h) = lire_horloge_courante_page(&page, false, rtc_secondes) {
+            if h.heure < 7 || h.heure >= 19 {
+                h.heure = 10;
+                h.minute = 0;
+                h.seconde = 0;
+                if synchroniser_horloge_page(&mut page, false, h, rtc_secondes).is_ok() {
+                    heure_ajustee = true;
+                }
+            }
+        }
+    } else {
+        page[lay.tama + 0x10] &= !0x01;
+    }
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok((modif, heure_ajustee))
+}
+
+/// Endort (22h05, sans nounou) ou reveille (10h00) le Tama proprement en calant
+/// la base horaire du jeu sans simuler de faim.
+pub fn definir_sommeil(
+    flash: &[u8],
+    edition: Edition,
+    dormir: bool,
+    rtc_secondes: u32,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let id = lire_u16(&page, lay.tama + 4).unwrap_or(0);
+    let stage = (page[lay.tama + 0x18] >> 2) & 7;
+    if id == 0 || id == 0xFFFF || !(2..=5).contains(&stage) {
+        return Err("aucun Tama actif".into());
+    }
+    let mut h = lire_horloge_courante_page(&page, false, rtc_secondes)
+        .ok_or_else(|| "horloge du jeu introuvable".to_string())?;
+    if dormir {
+        page[lay.tama + 0x10] &= !0x01;
+        h.heure = 22;
+        h.minute = 5;
+        h.seconde = 0;
+    } else {
+        h.heure = 10;
+        h.minute = 0;
+        h.seconde = 0;
+    }
+    synchroniser_horloge_page(&mut page, false, h, rtc_secondes)?;
     let mut modif = ModifFlash { pages: Vec::new() };
     modif.ajouter_page_reglages(lay, &active, page)?;
     Ok(modif)
@@ -2672,5 +2830,63 @@ mod tests {
         let p = synchroniser_horloge_mylab(&flash, cible_pc, rtc).unwrap();
         appliquer_brut(&mut flash, &p);
         assert_eq!(horloge_courante_mylab(&flash, rtc), Some(cible_pc));
+    }
+
+    #[test]
+    fn nounou_sommeil_et_maintien_auto_sram() {
+        let mut flash = fabriquer_flash(Edition::Neon);
+        let rtc = 1_000u32;
+        // Initialise l'horloge a 22h30 pour tester l'ajustement automatique a 10h pour la nounou.
+        let h_nuit = HorlogeJeu {
+            annee: 2027,
+            mois: 1,
+            jour: 1,
+            heure: 22,
+            minute: 30,
+            seconde: 0,
+        };
+        let p = synchroniser_horloge_paradise(&flash, Edition::Neon, h_nuit, rtc).unwrap();
+        appliquer_brut(&mut flash, &p);
+
+        // Appeler la nounou ajuste l'heure a 10h00 et positionne bit 0 sans toucher aux bits maladie.
+        let (modif, ajustee) = definir_nounou(&flash, Edition::Neon, true, rtc).unwrap();
+        assert!(ajustee);
+        appliquer_brut(&mut flash, &modif);
+        let etat = inspecter(&flash, Edition::Neon).unwrap();
+        assert!(etat.nounou);
+        assert_eq!(etat.malade, 2); // fabriquer_flash initialise le Tama malade (0x02)
+        assert_eq!(horloge_courante_paradise(&flash, Edition::Neon, rtc).unwrap().heure, 10);
+
+        // Maintien auto en SRAM : copie la page active dans une SRAM synthetique a 0x290,
+        // degrade faim/bonheur/maladie/caca et verifie la remise a neuf en preservant la nounou.
+        let active = lire_page_active(&flash, &LAYOUT_NEON).unwrap();
+        let mut sram = vec![0u8; 0x20000];
+        let base = 0x290usize;
+        sram[base..base + PAGE_FLASH].copy_from_slice(&active.page);
+        let t = LAYOUT_NEON.tama;
+        sram[base + t + 0x1C] = 1; // faim basse
+        sram[base + t + 0x1D] = 3; // bonheur bas
+        sram[base + t + 0x10] |= 0x02; // malade + nounou
+        sram[base + LAYOUT_NEON.poop] = 2;
+
+        let mut cache = None;
+        assert!(maintenir_en_vie_sram(&flash, &mut sram, Edition::Neon, &mut cache));
+        assert_eq!(cache, Some(base));
+        assert_eq!(sram[base + t + 0x1C], 6);
+        assert_eq!(sram[base + t + 0x1D], 20);
+        assert_eq!(sram[base + t + 0x10], 0x01); // maladie effacee, nounou preservee
+        assert_eq!(sram[base + LAYOUT_NEON.poop], 0);
+
+        // Endormir met l'heure a 22h05 et retire la nounou.
+        let m_sleep = definir_sommeil(&flash, Edition::Neon, true, rtc).unwrap();
+        appliquer_brut(&mut flash, &m_sleep);
+        let etat_nuit = inspecter(&flash, Edition::Neon).unwrap();
+        assert!(!etat_nuit.nounou);
+        assert_eq!(horloge_courante_paradise(&flash, Edition::Neon, rtc).unwrap().heure, 22);
+
+        // Reveiller remet l'heure a 10h00.
+        let m_wake = definir_sommeil(&flash, Edition::Neon, false, rtc).unwrap();
+        appliquer_brut(&mut flash, &m_wake);
+        assert_eq!(horloge_courante_paradise(&flash, Edition::Neon, rtc).unwrap().heure, 10);
     }
 }

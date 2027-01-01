@@ -291,6 +291,12 @@ pub struct TamagotchiApp {
     pub pause_apres_reprise: bool,
     /// Synchroniser l'horloge avec le PC apres une restauration de point de reprise.
     pub sync_horloge_apres_reprise: bool,
+    /// Maintien en vie automatique (auto-soin en direct en SRAM sur Paradise).
+    pub maintien_auto: bool,
+    /// Cache interne de la base SRAM du miroir de reglages Paradise.
+    sram_miroir_base: Option<usize>,
+    /// Horodatage du dernier passage du maintien en vie automatique.
+    dernier_maintien: std::time::Instant,
     /// Fenetre du mode jeu maintenue au dessus des autres.
     pub toujours_devant: bool,
     /// Debit atteint, en pas par seconde. C'est le seul chiffre qui dit si
@@ -592,6 +598,9 @@ impl TamagotchiApp {
             ecran_bureau: false,
             pause_apres_reprise: false,
             sync_horloge_apres_reprise: true,
+            maintien_auto: false,
+            sram_miroir_base: None,
+            dernier_maintien: std::time::Instant::now(),
             toujours_devant: false,
             debit: 0.0,
             debit_depart: (0, std::time::Instant::now()),
@@ -813,6 +822,7 @@ impl TamagotchiApp {
                 ecran_bureau: self.ecran_bureau,
                 pause_apres_reprise: self.pause_apres_reprise,
                 sync_horloge_apres_reprise: self.sync_horloge_apres_reprise,
+                maintien_auto: self.maintien_auto,
                 screen_only: self.screen_only,
                 screen_scale: self.screen_scale,
                 toujours_devant: self.toujours_devant,
@@ -848,6 +858,7 @@ impl TamagotchiApp {
         self.ecran_bureau = partie.ecran_bureau;
         self.pause_apres_reprise = partie.pause_apres_reprise;
         self.sync_horloge_apres_reprise = partie.sync_horloge_apres_reprise;
+        self.maintien_auto = partie.maintien_auto;
         self.screen_only = partie.screen_only;
         self.screen_scale = partie.screen_scale.clamp(1, 4);
         self.toujours_devant = partie.toujours_devant;
@@ -1970,10 +1981,19 @@ impl TamagotchiApp {
 
     /// Pose un point de reprise tout de suite.
     fn poser_un_point(&mut self) {
-        if self.reprises.prendre_maintenant(&self.machine) {
-            self.status_msg = Some(self.i18n.choisir("Point de reprise pose.", "Recovery point created.").to_string());
+        if self.reprises.prendre_manuel(&self.machine) {
+            self.espace.filtre_jour = None;
+            self.espace.calendrier_ouvert = false;
+            let msg = self.i18n.t("save.created_ok");
+            self.espace.information = Some(msg.clone());
+            self.status_msg = Some(msg);
         } else {
-            self.status_msg = Some(self.i18n.choisir("Ouvre une partie avant de poser un point.", "Open a game before creating a recovery point.").to_string());
+            let msg = self.i18n.choisir(
+                "Ouvre une partie avant de poser un point.",
+                "Open a game before creating a recovery point.",
+            );
+            self.espace.erreur = Some(msg.to_string());
+            self.status_msg = Some(msg.to_string());
         }
     }
 
@@ -2077,6 +2097,7 @@ impl TamagotchiApp {
             .map(|p| p.quand.format("%H:%M").to_string())
             .unwrap_or_default();
         self.machine.restaurer(&etat);
+        self.sram_miroir_base = None;
         let horloge_synchro = sync_horloge && self.synchroniser_horloge_apres_restauration();
         self.machine.periph.display.dirty = true;
         self.appuis.clear();
@@ -2953,6 +2974,18 @@ impl eframe::App for TamagotchiApp {
                     self.note_courante = note;
                     self.note_depuis = self.machine.cpu.cycles;
                 }
+            }
+            if self.maintien_auto
+                && !self.machine.periph.display.my_lab
+                && self.dernier_maintien.elapsed() >= std::time::Duration::from_secs(1)
+            {
+                self.dernier_maintien = std::time::Instant::now();
+                crate::emulator::compagnon::maintenir_en_vie_sram(
+                    &self.machine.bus.flash.data,
+                    &mut self.machine.bus.sram.data,
+                    self.machine.edition,
+                    &mut self.sram_miroir_base,
+                );
             }
             self.historique.suivre(&self.machine);
             // Les points de reprise, eux, sont horodates et ecrits sur le

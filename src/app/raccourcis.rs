@@ -542,6 +542,22 @@ impl TamagotchiApp {
             }
         });
         ui.separator();
+        if !self.machine.periph.display.my_lab {
+            if ui
+                .checkbox(&mut self.maintien_auto, self.i18n.t("bonus.autocare_toggle"))
+                .changed()
+            {
+                self.retenir_la_partie();
+                if self.maintien_auto {
+                    crate::emulator::compagnon::maintenir_en_vie_sram(
+                        &self.machine.bus.flash.data,
+                        &mut self.machine.bus.sram.data,
+                        self.machine.edition,
+                        &mut self.sram_miroir_base,
+                    );
+                }
+            }
+        }
         if ui.button(self.i18n.t("save.take")).clicked() {
             self.poser_un_point();
             ui.close();

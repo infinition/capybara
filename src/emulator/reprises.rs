@@ -320,6 +320,16 @@ impl Journal {
     /// C'est le geste qu'on fait avant une betise : juste avant de tenter
     /// quelque chose, on pose un repere.
     pub fn prendre_maintenant(&mut self, machine: &Machine) -> bool {
+        self.prendre_avec_protection(machine, false)
+    }
+
+    /// Prend un point manuel immediatement protege afin qu'il apparaisse en tete
+    /// de liste et ne soit pas efface par la rotation automatique.
+    pub fn prendre_manuel(&mut self, machine: &Machine) -> bool {
+        self.prendre_avec_protection(machine, true)
+    }
+
+    fn prendre_avec_protection(&mut self, machine: &Machine, protege: bool) -> bool {
         let Some(dossier) = self.dossier.clone() else {
             return false;
         };
@@ -331,7 +341,7 @@ impl Journal {
         }
         let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
         self.points.push(PointDeReprise {
-            protege: false,
+            protege,
             quand,
             cycles: etat.cycles,
             fichier,
