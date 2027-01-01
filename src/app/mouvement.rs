@@ -29,7 +29,6 @@ impl Ressort {
 pub(super) struct Molette {
     rotation: Ressort,
     appui: Ressort,
-    geste: Option<f32>,
     precedent: Option<f64>,
     fin_clic: f64,
 }
@@ -57,7 +56,7 @@ impl Molette {
         &mut self,
         maintenant: f64,
         tenue: bool,
-        delta: f32,
+        reste: f32,
         appuye: bool,
         clic: bool,
     ) -> bool {
@@ -67,20 +66,14 @@ impl Molette {
             temps => temps.max(0.),
         };
         let rotation = if tenue {
-            let angle = self.geste.get_or_insert(self.rotation.position);
-            *angle = (*angle + delta).fract();
-            let position = *angle - 0.038 * (std::f32::consts::TAU * *angle).sin();
+            // L'ancre appartient au geste, y compris si le sens vient de changer.
+            // Le retour au repos n'envoie aucun cran supplémentaire.
+            let position = reste - 0.038 * (std::f32::consts::TAU * reste).sin();
+            let change = self.rotation.position != position;
             self.rotation.position = position;
-            self.rotation.vitesse = if dt > 0. {
-                (delta / dt).clamp(-5., 5.)
-            } else {
-                0.
-            };
-            delta != 0.
+            self.rotation.vitesse = 0.;
+            change
         } else {
-            if self.geste.take().is_some() {
-                self.rotation.position -= self.rotation.position.round();
-            }
             self.rotation.avancer(0., dt, 24., 0.75)
         };
         if clic {
@@ -99,6 +92,43 @@ impl Molette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn regression_retour_au_dernier_cran_transmis() {
+        use crate::molette::{Entree, Geste};
+        for sens in [-1., 1.] {
+            let mut geste = Geste::default();
+            let mut m = Molette::default();
+            let mut total = 0;
+            for (passe, y) in [0., 12., 20., 8.].into_iter().enumerate() {
+                let t = passe as f64 / 60.;
+                let s = geste.avancer(
+                    Entree {
+                        appui: true,
+                        relache: false,
+                        clic: false,
+                        y: Some(y * sens),
+                        maintenant: t,
+                        passe: passe as u64,
+                    },
+                    16.,
+                );
+                total += s.crans;
+                m.avancer(t, geste.tourne(), geste.reste(16.), false, false);
+                if passe == 1 {
+                    assert_eq!(total, 0);
+                    let avant = m.angle() * sens;
+                    m.avancer(t + 0.01, false, 0., false, false);
+                    assert!(m.angle() * sens < avant && m.angle() * sens > 0.);
+                }
+            }
+            assert_eq!(total, sens as i32);
+            assert!(m.angle() * sens < 0.);
+            let avant = m.angle().abs();
+            m.avancer(0.07, false, 0., false, false);
+            assert!(m.angle().abs() < avant);
+        }
+    }
+
     #[test]
     fn meme_phase_a_30_60_et_120_hz() {
         let phase = |hz: u32| {

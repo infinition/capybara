@@ -1591,7 +1591,7 @@ impl TamagotchiApp {
                     else if ctx.input(|i| i.pointer.button_down(button)) && !response.dragged() { self.maintenir(pin); }
                 }
             }
-            let crans = crate::ui::lcd_panel::crans_defilement(ctx, true);
+            let crans = crate::ui::lcd_panel::crans_defilement(ctx, true, self.souris);
             if crans != 0 {
                 self.tourner_molette(crans);
             }
@@ -1706,7 +1706,7 @@ impl TamagotchiApp {
         let anime = self.mouvement.avancer(
             ctx.input(|i| i.time),
             commandes.molette_saisie,
-            commandes.molette_glissement,
+            commandes.molette_reste,
             commandes.molette.maintenu || boutons.molette,
             commandes.molette.clique,
         );

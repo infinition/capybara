@@ -187,6 +187,15 @@ pub struct Souris {
     pub primaire: Bouton,
     pub secondaire: Bouton,
     pub milieu: Bouton,
+    pub sensibilite: u16,
+    pub inverser: bool,
+}
+
+impl Souris {
+    pub fn facteur_molette(self) -> f32 {
+        let facteur = self.sensibilite.clamp(25, 200) as f32 / 100.;
+        if self.inverser { -facteur } else { facteur }
+    }
 }
 
 impl Default for Souris {
@@ -195,6 +204,8 @@ impl Default for Souris {
             primaire: Bouton::A,
             secondaire: Bouton::C,
             milieu: Bouton::Molette,
+            sensibilite: 100,
+            inverser: false,
         }
     }
 }
@@ -202,6 +213,18 @@ impl Default for Souris {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_preferences_molette() {
+        let mut souris: Souris = serde_json::from_str("{}").unwrap();
+        assert_eq!(souris.facteur_molette(), 1.);
+        souris.sensibilite = 25;
+        souris.inverser = true;
+        let relue: Souris = serde_json::from_str(&serde_json::to_string(&souris).unwrap()).unwrap();
+        assert_eq!(relue.facteur_molette(), -0.25);
+        souris.sensibilite = 300;
+        assert_eq!(souris.facteur_molette(), -2.);
+    }
 
     #[test]
     fn les_touches_par_defaut_se_relisent() {

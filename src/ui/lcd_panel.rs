@@ -46,8 +46,8 @@ pub struct Commandes {
     pub bouton_c: EtatBouton,
     pub molette: EtatBouton,
     pub molette_tournee: i32,
-    /// Course du pointeur sur la molette pendant cette image, en crans.
-    pub molette_glissement: f32,
+    /// Fraction signée depuis le dernier cran transmis.
+    pub molette_reste: f32,
     /// La molette est tenue par une rotation a la souris : la roue dessinee
     /// suit alors le pointeur.
     pub molette_saisie: bool,
@@ -67,7 +67,7 @@ impl Default for Commandes {
             bouton_c: EtatBouton::default(),
             molette: EtatBouton::default(),
             molette_tournee: 0,
-            molette_glissement: 0.0,
+            molette_reste: 0.0,
             molette_saisie: false,
             contour: Vec::new(),
             antenne: Rect::NOTHING,
@@ -947,7 +947,7 @@ impl LcdPanel {
             pos2(antenne.center().x + antenne.width() * 0.12, antenne.center().y),
             vec2(antenne.width() * 0.72, antenne.height() * 0.62),
         );
-        let _ = commandes_roue(ui, coque, antenne, molette, &mut commandes);
+        let _ = commandes_roue(ui, coque, antenne, molette, souris, &mut commandes);
         // Une roue vue de cote, dans son logement. Le logement garde la
         // couleur des traits pour que la roue s'en detache ; la roue porte des
         // stries qui defilent, resserrees en haut et en bas comme le sont les
@@ -1509,7 +1509,7 @@ impl LcdPanel {
 /// micro-deplacements par seconde plus de l'inertie : on cumule jusqu'a un
 /// seuil en points avec un court delai anti-inertie dans le meme sens, afin
 /// de pouvoir s'arreter nettement a chaque niveau de zoom.
-pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
+pub fn crans_defilement(ctx: &egui::Context, survol: bool, souris: crate::touches::Souris) -> i32 {
     if !survol || egui::Popup::is_any_open(ctx) {
         return 0;
     }
@@ -1532,7 +1532,7 @@ pub fn crans_defilement(ctx: &egui::Context, survol: bool) -> i32 {
     let id = egui::Id::new("capybara_scroll_molette");
     ctx.data_mut(|d| {
         let mut acc = d.get_temp::<AccumulateurMolette>(id).unwrap_or_default();
-        let crans = acc.avancer(lignes, points, maintenant);
+        let crans = acc.defiler(souris.facteur_molette(), lignes, points, maintenant);
         d.insert_temp(id, acc);
         crans
     })
@@ -1565,6 +1565,7 @@ fn lire_la_molette(ui: &egui::Ui, reponse: &egui::Response) -> crate::molette::E
 
 #[derive(Clone, Default)]
 struct AccumulateurMolette {
+    facteur: f32,
     cumul_points: f32,
     cumul_lignes: f32,
     dernier_evenement: Option<f64>,
@@ -1577,6 +1578,13 @@ impl AccumulateurMolette {
     const DELAI_CRAN_S: f64 = 0.18;
     const DELAI_PAUSE_S: f64 = 0.22;
 
+    fn defiler(&mut self, facteur: f32, lignes: f32, points: f32, instant: f64) -> i32 {
+        if self.facteur != facteur {
+            *self = Self { facteur, ..Self::default() };
+        }
+        self.avancer(lignes * facteur, points * facteur, instant)
+    }
+
     fn avancer(&mut self, lignes: f32, points: f32, maintenant: f64) -> i32 {
         if lignes != 0.0 {
             // Chaque ligne vaut un cran, toutes comptees : une molette lancee
@@ -1586,7 +1594,9 @@ impl AccumulateurMolette {
             let pause = self
                 .dernier_evenement
                 .is_some_and(|t| maintenant - t > Self::DELAI_PAUSE_S);
-            if pause || (self.cumul_lignes != 0.0 && self.cumul_lignes.signum() != lignes.signum()) {
+            // Sous 100 %, conserver les fractions entre les impulsions espacées.
+            if (pause && !(0.0 < self.facteur.abs() && self.facteur.abs() < 1.0))
+                || (self.cumul_lignes != 0.0 && self.cumul_lignes.signum() != lignes.signum()) {
                 self.cumul_lignes = 0.0;
             }
             self.cumul_points = 0.0;
@@ -1638,6 +1648,18 @@ impl AccumulateurMolette {
 #[cfg(test)]
 mod aspect_tests {
     use super::*;
+
+    #[test]
+    fn regression_sensibilite_souris_et_pave() {
+        let mut acc = AccumulateurMolette::default();
+        for n in 1..=4 {
+            assert_eq!(acc.defiler(0.25, 1., 0., n as f64), i32::from(n == 4));
+        }
+        assert_eq!(acc.defiler(-2., 1., 0., 5.), -2);
+        assert_eq!(acc.defiler(-2., 0., 20., 6.), -1);
+        assert_eq!(acc.defiler(0.5, 0., 40., 7.), 0);
+        assert_eq!(acc.defiler(0.5, 0., 40., 7.1), 1);
+    }
 
     #[test]
     fn trackpad_cumule_et_filtre_l_inertie_sans_brider_la_molette_souris() {

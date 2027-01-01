@@ -2161,7 +2161,7 @@ impl TamagotchiApp {
                         }
                     }
                 }
-                let crans = crate::ui::lcd_panel::crans_defilement(ui.ctx(), true);
+                let crans = crate::ui::lcd_panel::crans_defilement(ui.ctx(), true, self.souris);
                 if crans != 0 {
                     self.tourner_molette(crans);
                 }

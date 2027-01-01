@@ -80,6 +80,23 @@ pub fn dessiner(
 
     ui.add_space(8.0);
     ui.group(|ui| {
+        ui.label(RichText::new(i18n.t("dial.title")).strong());
+        ui.label(i18n.t("dial.sensitivity"));
+        ui.spacing_mut().slider_width = (ui.available_width() - 70.).clamp(60., 250.);
+        change |= ui.add(egui::Slider::new(&mut souris.sensibilite, 25..=200)
+            .suffix(" %").step_by(5.)).changed();
+        ui.small(i18n.t("dial.hint"));
+        ui.horizontal_wrapped(|ui| {
+            change |= ui.checkbox(&mut souris.inverser, i18n.t("dial.invert")).changed();
+            if ui.button(i18n.t("dial.reset")).clicked() {
+                souris.sensibilite = 100;
+                souris.inverser = false;
+                change = true;
+            }
+        });
+    });
+    ui.add_space(8.);
+    ui.group(|ui| {
         ui.label(RichText::new(i18n.t("prefs.mouse")).strong());
         ui.label(
             RichText::new(i18n.t("prefs.controls2"))

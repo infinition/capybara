@@ -1,4 +1,9 @@
 {
+  "dial.title": "Paradise 旋钮",
+  "dial.sensitivity": "灵敏度",
+  "dial.hint": "提高灵敏度后，较短的手势即可转动更多。适用于鼠标滚轮、触控板及外壳上的旋钮拖动。",
+  "dial.invert": "反转旋转方向",
+  "dial.reset": "重置旋钮设置",
   "save.incompatible": "快照不兼容。请打开该设备的原始固件。",
   "save.legacy": "旧快照没有指纹，只能验证型号和固件路径。",
   "save.journal_error": "无法更新恢复记录。请检查磁盘。",

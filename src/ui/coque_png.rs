@@ -38,6 +38,7 @@ fn commandes_roue(
     coque: Rect,
     antenne: Rect,
     molette: Rect,
+    souris: crate::touches::Souris,
     commandes: &mut Commandes,
 ) -> (f32, egui::Response) {
     let reponse = ui.allocate_rect(molette, Sense::click_and_drag());
@@ -49,15 +50,16 @@ fn commandes_roue(
     // crans suit la course du pointeur, un cran par strie, et non plus le
     // nombre d'images ou il a bouge.
     let entree = lire_la_molette(ui, &reponse);
-    let pas = (molette.height() * 0.14).max(6.0);
-    let (geste, tourne) = ui.ctx().data_mut(|d| {
+    let facteur = souris.facteur_molette();
+    let pas = (molette.height() * 0.14).max(6.0) / facteur.abs();
+    let (geste, tourne, reste) = ui.ctx().data_mut(|d| {
         let g = d.get_temp_mut_or_default::<crate::molette::Geste>(egui::Id::new(
             "capybara_geste_molette",
         ));
-        (g.avancer(entree, pas), g.tourne())
+        (g.avancer(entree, pas), g.tourne(), g.reste(pas))
     });
-    commandes.molette_tournee += geste.crans;
-    commandes.molette_glissement += geste.glissement;
+    commandes.molette_tournee += geste.crans * facteur.signum() as i32;
+    commandes.molette_reste = reste * facteur.signum();
     commandes.molette_saisie |= tourne;
     commandes.molette.maintenu |= geste.maintenu;
     commandes.molette.clique |= geste.clique;
@@ -71,7 +73,7 @@ fn commandes_roue(
             (coque.contains(p) || antenne.contains(p))
                 && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
         });
-    let crans = crans_defilement(ui.ctx(), survol);
+    let crans = crans_defilement(ui.ctx(), survol, souris);
     if crans != 0 {
         commandes.molette_tournee += crans;
     }
@@ -239,7 +241,7 @@ pub(crate) fn coque_png(
         // 7. Molette illustree animee (uniquement sur Paradise ; absente sur My Lab).
         if let Some((ref frames, roue_norm)) = anim.molette {
             let roue_base = rect_norm(dessin, roue_norm);
-            let _ = commandes_roue(ui, dessin, roue_base, roue_base, &mut c);
+            let _ = commandes_roue(ui, dessin, roue_base, roue_base, souris, &mut c);
             let n_frames = frames.len().max(1);
             let idx = ((angle_molette.rem_euclid(1.0) * n_frames as f32).round() as usize)
                 % n_frames;
@@ -289,7 +291,7 @@ pub(crate) fn coque_png(
                 );
             }
         }
-        let (_, r) = commandes_roue(ui, g.dessin, g.roue, g.roue, &mut c);
+        let (_, r) = commandes_roue(ui, g.dessin, g.roue, g.roue, souris, &mut c);
         if enfonces.molette || r.is_pointer_button_down_on() {
             ui.painter()
                 .rect_filled(g.roue, 12, Color32::from_black_alpha(40));

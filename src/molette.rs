@@ -246,6 +246,14 @@ impl Geste {
         matches!(self.etat, Etat::Tourne { .. })
     }
 
+    /// Distance signée depuis le dernier cran transmis au jeu.
+    pub fn reste(&self, pas: f32) -> f32 {
+        match self.etat {
+            Etat::Tourne { ancre, dernier_y } => (dernier_y - ancre) / pas.max(1.),
+            _ => 0.,
+        }
+    }
+
     /// Crans franchis depuis l'ancre, le reste etant garde pour la suite.
     fn rouler(etat: &mut Etat, y: f32, pas: f32) -> Sortie {
         let Etat::Tourne { ancre, dernier_y } = etat else {

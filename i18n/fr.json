@@ -1,4 +1,9 @@
 {
+  "dial.title": "Molette Paradise",
+  "dial.sensitivity": "Sensibilité",
+  "dial.hint": "Augmentez la sensibilité pour tourner davantage avec un geste plus court. S’applique à la souris, au pavé tactile et au glissement sur la coque.",
+  "dial.invert": "Inverser le sens de rotation",
+  "dial.reset": "Réinitialiser la molette",
   "save.incompatible": "Instantané incompatible. Ouvrez le firmware d’origine de cette console.",
   "save.legacy": "Ancien instantané sans empreinte. Seuls le modèle et le chemin du firmware ont pu être vérifiés.",
   "save.journal_error": "Le journal des sauvegardes n’a pas pu être mis à jour. Vérifiez le disque.",

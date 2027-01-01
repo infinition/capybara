@@ -1,4 +1,9 @@
 {
+  "dial.title": "Paradise dial",
+  "dial.sensitivity": "Sensitivity",
+  "dial.hint": "Increase sensitivity to turn further with a shorter gesture. Applies to scrolling, trackpads and dragging the dial on the shell.",
+  "dial.invert": "Reverse rotation",
+  "dial.reset": "Reset dial settings",
   "save.incompatible": "Incompatible snapshot. Open the original firmware for this console.",
   "save.legacy": "Legacy snapshot without a fingerprint. Only the model and firmware path could be checked.",
   "save.journal_error": "Could not update the recovery history. Check the disk.",
