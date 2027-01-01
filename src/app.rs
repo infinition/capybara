@@ -123,6 +123,8 @@ pub enum Onglet {
     Inspection,
     /// Habillage de la coque.
     Personnalisation,
+    /// Aides de gameplay : Gotchi Points, soins, resurrection, echange de champ.
+    Bonus,
     /// Mode d'emploi, et liens du projet.
     Aide,
 }

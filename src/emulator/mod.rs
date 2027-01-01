@@ -1,5 +1,6 @@
 pub mod aes;
 pub mod attente_te;
+pub mod compagnon;
 pub mod cpu;
 pub mod edition;
 pub mod etat;

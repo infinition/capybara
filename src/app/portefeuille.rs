@@ -1,20 +1,22 @@
 use super::{bureau::*, *};
-use crate::emulator::Edition;
+use crate::emulator::compagnon::{self, EtatParadise, ModifFlash, PLAFOND_POINTS};
+use crate::emulator::{sauvegarde, Edition};
 
-// Cette disposition a été vérifiée sur une seule révision de Neon Planets.
-const REVISION: &str = "-0ed69349";
-const SOLDE: std::ops::Range<usize> = 0x350..0x354;
-const PLAFOND: u32 = 99_999;
+// Acces direct en SRAM verifie sur une revision de Neon Planets (sans redemarrage).
+const REVISION_NEON_SRAM: &str = "-0ed69349";
+const SOLDE_SRAM: std::ops::Range<usize> = 0x350..0x354;
 const AJOUTS: [u32; 3] = [100, 500, 1000];
 
-fn lire(ram: &[u8]) -> Option<u32> {
-    let n = u32::from_le_bytes(ram.get(SOLDE)?.try_into().ok()?);
-    (n <= PLAFOND).then_some(n)
+fn lire_sram(ram: &[u8]) -> Option<u32> {
+    let n = u32::from_le_bytes(ram.get(SOLDE_SRAM)?.try_into().ok()?);
+    (n <= PLAFOND_POINTS).then_some(n)
 }
+
 fn total(n: u32, ajout: u32) -> Option<u32> {
     n.checked_add(ajout)
-        .filter(|s| *s <= PLAFOND && AJOUTS.contains(&ajout))
+        .filter(|s| *s <= PLAFOND_POINTS && AJOUTS.contains(&ajout))
 }
+
 fn cible_manuelle(saisie: &str, avant: u32) -> Option<u32> {
     let nettoye: String = saisie
         .chars()
@@ -24,24 +26,25 @@ fn cible_manuelle(saisie: &str, avant: u32) -> Option<u32> {
         return None;
     }
     let valeur = nettoye.parse::<u32>().ok()?;
-    (valeur <= PLAFOND && valeur != avant).then_some(valeur)
+    (valeur <= PLAFOND_POINTS && valeur != avant).then_some(valeur)
 }
+
 impl TamagotchiApp {
-    fn version_verifiee(&self) -> bool {
+    fn version_sram_verifiee(&self) -> bool {
         self.machine.edition == Edition::Neon
             && !self.machine.periph.display.my_lab
             && self
                 .machine
                 .empreinte
                 .as_deref()
-                .is_some_and(|id| id.ends_with(REVISION))
+                .is_some_and(|id| id.ends_with(REVISION_NEON_SRAM))
             && self.table_scenes.as_ref().is_some_and(|t| {
                 t.nom(59) == Some("INFO_USERINFO") && t.nom(77) == Some("EVENT_DEAD")
             })
     }
 
-    fn solde(&self) -> Option<u32> {
-        if !self.version_verifiee()
+    fn solde_sram(&self) -> Option<u32> {
+        if !self.version_sram_verifiee()
             || !self.machine.is_running
             || !self.reprises.actif()
             || self.reprises.deces()
@@ -57,45 +60,132 @@ impl TamagotchiApp {
         {
             return None;
         }
-        lire(&self.machine.bus.sram.data)
+        lire_sram(&self.machine.bus.sram.data)
     }
 
-    fn appliquer_solde(&mut self, avant: u32, apres: u32) {
-        self.espace.credit = None;
-        if apres > PLAFOND || apres == avant {
-            return;
-        }
-        if self.solde() != Some(avant) {
-            return;
+    fn proteger_avant_modif(&mut self) -> bool {
+        if !self.reprises.actif() {
+            return true;
         }
         if !self.reprises.prendre_maintenant(&self.machine) {
             self.espace.erreur = Some(self.i18n.t("save.fail"));
+            return false;
+        }
+        let dernier = self.reprises.points().len().saturating_sub(1);
+        self.reprises.proteger(dernier);
+        true
+    }
+
+    /// Applique une modification flash verifiee avec point de retour protege,
+    /// ecriture de la sauvegarde et redemarrage propre avec alarme armee.
+    fn appliquer_modif_compagnon(
+        &mut self,
+        modif: ModifFlash,
+        message: String,
+        effacer_deces: bool,
+    ) {
+        if !self.proteger_avant_modif() {
             return;
         }
-        self.reprises.proteger(self.reprises.points().len() - 1);
-        self.machine.bus.sram.data[SOLDE].copy_from_slice(&apres.to_le_bytes());
+        compagnon::appliquer_modif_flash(&mut self.machine, &modif);
+        let _ = self.machine.ecrire_sauvegarde();
+        let snap_sav = sauvegarde::Sauvegarde::depuis(&self.machine);
+        snap_sav.appliquer(&mut self.machine);
+        self.machine.remplacer_la_pile();
+        let tournait = self.machine.is_running;
+        self.machine.reset();
+        self.machine.is_running = tournait;
+        self.historique.vider();
+        self.veille = Default::default();
+        self.ancre_allure = None;
+        if effacer_deces {
+            self.reprises.reprendre();
+            self.espace.secours = false;
+        }
+        if self.vitesse == 0.0 && !self.pause_apres_reprise {
+            self.vitesse = 1.0;
+        }
+        self.espace.credit = None;
+        self.espace.action_bonus = None;
+        self.espace.saisie_gp.clear();
+        self.espace.information = Some(message);
+    }
+
+    fn appliquer_solde_sram(&mut self, avant: u32, apres: u32) {
+        self.espace.credit = None;
+        if apres > PLAFOND_POINTS || apres == avant {
+            return;
+        }
+        if self.solde_sram() != Some(avant) {
+            return;
+        }
+        if !self.proteger_avant_modif() {
+            return;
+        }
+        self.machine.bus.sram.data[SOLDE_SRAM].copy_from_slice(&apres.to_le_bytes());
         self.espace.saisie_gp.clear();
         self.espace.information = Some(self.i18n.t_args("gp.done", &[("n", &apres.to_string())]));
     }
 
-    pub(super) fn portefeuille(&mut self, ui: &mut egui::Ui) {
-        if self.machine.periph.display.my_lab || self.machine.empreinte.is_none() {
+    fn appliquer_solde_flash(&mut self, apres: u32) {
+        match compagnon::modifier_points(
+            &self.machine.bus.flash.data,
+            self.machine.edition,
+            apres,
+        ) {
+            Ok(modif) => {
+                let msg = self
+                    .i18n
+                    .t_args("gp.flash_done", &[("n", &apres.to_string())]);
+                self.appliquer_modif_compagnon(modif, msg, false);
+            }
+            Err(e) => {
+                self.espace.erreur = Some(e);
+            }
+        }
+    }
+
+    pub(super) fn page_bonus(&mut self, ui: &mut egui::Ui) {
+        if self.machine.empreinte.is_none() {
+            carte(ui, |ui| {
+                titre(ui, self.i18n.t("nav.bonus"));
+                info(ui, self.i18n.t("bonus.empty"));
+            });
             return;
         }
+        if self.machine.periph.display.my_lab {
+            carte(ui, |ui| {
+                titre(ui, self.i18n.t("nav.bonus"));
+                info(ui, self.i18n.t("bonus.mylab_note"));
+            });
+            return;
+        }
+
+        let etat = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition);
+        self.carte_portefeuille(ui, etat.as_ref());
+        self.carte_soins(ui, etat.as_ref());
+        self.carte_revivre(ui, etat.as_ref());
+        self.carte_swap(ui, etat.as_ref());
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.items_title"));
+            info(ui, self.i18n.t("bonus.items_soon"));
+        });
+    }
+
+    fn carte_portefeuille(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("gp.title"));
-            let Some(n) = self.solde() else {
+            let solde_direct = self.solde_sram();
+            let (n, mode_sram) = if let Some(s) = solde_direct {
+                (s, true)
+            } else if let Some(e) = etat {
+                (e.points, false)
+            } else {
                 self.espace.credit = None;
-                info(
-                    ui,
-                    self.i18n.t(if self.version_verifiee() {
-                        "gp.wait"
-                    } else {
-                        "gp.unavailable"
-                    }),
-                );
+                info(ui, self.i18n.t("gp.unavailable_all"));
                 return;
             };
+
             if self.espace.credit.is_some_and(|(ancien, _)| ancien != n) {
                 self.espace.credit = None;
             }
@@ -143,10 +233,228 @@ impl TamagotchiApp {
                 info(ui, self.i18n.t("gp.safe"));
                 ui.horizontal_wrapped(|ui| {
                     if bouton(ui, self.i18n.t("gp.apply")) {
-                        self.appliquer_solde(avant, apres);
+                        if mode_sram {
+                            self.appliquer_solde_sram(avant, apres);
+                        } else {
+                            self.appliquer_solde_flash(apres);
+                        }
                     }
                     if ui.button(self.i18n.t("save.cancel")).clicked() {
                         self.espace.credit = None;
+                    }
+                });
+            }
+        });
+    }
+
+    fn carte_soins(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.care_title"));
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            ui.label(self.i18n.t_args(
+                "bonus.stats",
+                &[
+                    ("lvl", &e.niveau.to_string()),
+                    ("hunger", &e.faim.to_string()),
+                    ("happy", &e.bonheur.to_string()),
+                    ("age", &e.age.to_string()),
+                ],
+            ));
+            ui.horizontal_wrapped(|ui| {
+                badge(
+                    ui,
+                    self.i18n.t(if e.malade != 0 {
+                        "bonus.sick"
+                    } else {
+                        "bonus.healthy"
+                    }),
+                );
+                if e.caca > 0 {
+                    badge(
+                        ui,
+                        self.i18n
+                            .t_args("bonus.poop_count", &[("n", &e.caca.to_string())]),
+                    );
+                }
+            });
+            ui.add_space(4.);
+            if ui
+                .add_enabled(e.vivant, egui::Button::new(self.i18n.t("bonus.care_btn")))
+                .clicked()
+            {
+                match compagnon::soigner_et_combler(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                ) {
+                    Ok(modif) => {
+                        let msg = self.i18n.t("bonus.care_done");
+                        self.appliquer_modif_compagnon(modif, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            }
+        });
+    }
+
+    fn carte_revivre(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.revive_title"));
+            info(ui, self.i18n.t("bonus.revive_desc"));
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            let deces_actif = self.reprises.deces() || !e.vivant;
+            if deces_actif {
+                ui.horizontal_wrapped(|ui| {
+                    if bouton(ui, self.i18n.t("bonus.revive_now")) {
+                        self.espace.action_bonus =
+                            Some(ActionBonus::Ressusciter { etoile: None });
+                    }
+                    if self.reprises.deces()
+                        && ui.button(self.i18n.t("bonus.revive_checkpoint")).clicked()
+                    {
+                        self.aller(Onglet::Sauvegardes);
+                        self.espace.secours = true;
+                    }
+                });
+            }
+            if !e.etoiles.is_empty() {
+                ui.add_space(4.);
+                ui.label(egui::RichText::new(self.i18n.t("bonus.revive_stars")).strong());
+                for star in &e.etoiles {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(self.i18n.t_args(
+                            "bonus.revive_star_row",
+                            &[
+                                ("slot", &(star.slot + 1).to_string()),
+                                ("id", &star.id.to_string()),
+                                ("age", &star.age.to_string()),
+                            ],
+                        ));
+                        if ui.button(self.i18n.t("bonus.revive_star_btn")).clicked() {
+                            self.espace.action_bonus = Some(ActionBonus::Ressusciter {
+                                etoile: Some(star.slot),
+                            });
+                        }
+                    });
+                }
+            } else if !deces_actif {
+                info(ui, self.i18n.t("bonus.revive_none"));
+            }
+
+            if let Some(ActionBonus::Ressusciter { etoile }) = self.espace.action_bonus.clone() {
+                ui.separator();
+                ui.strong(self.i18n.t("bonus.revive_confirm"));
+                ui.horizontal_wrapped(|ui| {
+                    if bouton(ui, self.i18n.t("gp.apply")) {
+                        match compagnon::ressusciter(
+                            &self.machine.bus.flash.data,
+                            self.machine.edition,
+                            etoile,
+                        ) {
+                            Ok(modif) => {
+                                let msg = self.i18n.t("bonus.revive_done");
+                                self.appliquer_modif_compagnon(modif, msg, true);
+                            }
+                            Err(err) => {
+                                self.espace.erreur = Some(err);
+                                self.espace.action_bonus = None;
+                            }
+                        }
+                    }
+                    if ui.button(self.i18n.t("save.cancel")).clicked() {
+                        self.espace.action_bonus = None;
+                    }
+                });
+            }
+        });
+    }
+
+    fn carte_swap(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.swap_title"));
+            info(ui, self.i18n.t("bonus.swap_desc"));
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            if e.residents.is_empty() {
+                info(ui, self.i18n.t("bonus.swap_empty"));
+                return;
+            }
+            let peut_swap = e.stage == 5 && e.fantome_actif_valide;
+            if !peut_swap {
+                info(
+                    ui,
+                    self.i18n
+                        .t_args("bonus.swap_need_adult", &[("stage", &e.stage.to_string())]),
+                );
+            }
+            for res in &e.residents {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(self.i18n.t_args(
+                        "bonus.swap_row",
+                        &[
+                            ("field", res.nom_champ),
+                            ("slot", &(res.slot + 1).to_string()),
+                            ("id", &res.id.to_string()),
+                        ],
+                    ));
+                    if ui
+                        .add_enabled(peut_swap, egui::Button::new(self.i18n.t("bonus.swap_btn")))
+                        .clicked()
+                    {
+                        self.espace.action_bonus = Some(ActionBonus::Echanger {
+                            champ: res.champ,
+                            slot: res.slot,
+                            id: res.id,
+                            nom_champ: res.nom_champ,
+                        });
+                    }
+                });
+            }
+            if let Some(ActionBonus::Echanger {
+                champ,
+                slot,
+                id,
+                nom_champ,
+            }) = self.espace.action_bonus.clone()
+            {
+                ui.separator();
+                ui.strong(self.i18n.t_args(
+                    "bonus.swap_confirm",
+                    &[
+                        ("cur", &e.id.to_string()),
+                        ("target", &id.to_string()),
+                        ("field", nom_champ),
+                    ],
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    if bouton(ui, self.i18n.t("gp.apply")) {
+                        match compagnon::echanger_avec_resident(
+                            &self.machine.bus.flash.data,
+                            self.machine.edition,
+                            champ,
+                            slot,
+                        ) {
+                            Ok(modif) => {
+                                let msg = self
+                                    .i18n
+                                    .t_args("bonus.swap_done", &[("id", &id.to_string())]);
+                                self.appliquer_modif_compagnon(modif, msg, false);
+                            }
+                            Err(err) => {
+                                self.espace.erreur = Some(err);
+                                self.espace.action_bonus = None;
+                            }
+                        }
+                    }
+                    if ui.button(self.i18n.t("save.cancel")).clicked() {
+                        self.espace.action_bonus = None;
                     }
                 });
             }
@@ -156,10 +464,10 @@ impl TamagotchiApp {
 
 #[test]
 fn limites_du_solde() {
-    assert_eq!(lire(&[]), None);
+    assert_eq!(lire_sram(&[]), None);
     let mut ram = vec![0; 0x400];
-    ram[SOLDE].copy_from_slice(&800u32.to_le_bytes());
-    assert_eq!(lire(&ram), Some(800));
+    ram[SOLDE_SRAM].copy_from_slice(&800u32.to_le_bytes());
+    assert_eq!(lire_sram(&ram), Some(800));
     assert_eq!(total(800, 100), Some(900));
     assert_eq!(total(99950, 100), None);
     assert_eq!(total(u32::MAX, 500), None);

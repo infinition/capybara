@@ -14,12 +14,39 @@ const TRAIT: Color32 = Color32::from_rgb(59, 59, 84);
 const SURFACE: Color32 = Color32::from_rgb(32, 33, 53);
 const VERT: Color32 = Color32::from_rgb(122, 236, 201);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FamilleConsole {
+    Paradise,
+    MyLab,
+    Autre,
+}
+
+impl FamilleConsole {
+    const ORDRE: [Self; 3] = [Self::Paradise, Self::MyLab, Self::Autre];
+
+    fn cle(self) -> &'static str {
+        match self {
+            Self::Paradise => "home.family_paradise",
+            Self::MyLab => "home.family_mylab",
+            Self::Autre => "home.family_other",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ActionBonus {
+    Ressusciter { etoile: Option<usize> },
+    Echanger { champ: usize, slot: usize, id: u16, nom_champ: &'static str },
+}
+
 #[derive(Default)]
 pub(super) struct Espace {
     pub apercu: Option<String>,
     pub survol: Option<String>,
     pub credit: Option<(u32, u32)>,
     pub saisie_gp: String,
+    pub action_bonus: Option<ActionBonus>,
+    pub filtre_famille: Option<FamilleConsole>,
     pub survol_moniteur_depuis: Option<f64>,
     pub information: Option<String>,
     pub taille: Option<egui::Vec2>,
@@ -207,6 +234,22 @@ fn icone(ui: &Ui, centre: egui::Pos2, id: Onglet, c: Color32) {
                 p.circle_filled(xy(x, y), 1.6, c);
             }
         }
+        Bonus => {
+            // Etoile a 4 branches (bonus & gameplay)
+            p.add(egui::Shape::closed_line(
+                vec![
+                    xy(0., -9.),
+                    xy(2.6, -2.6),
+                    xy(9., 0.),
+                    xy(2.6, 2.6),
+                    xy(0., 9.),
+                    xy(-2.6, 2.6),
+                    xy(-9., 0.),
+                    xy(-2.6, -2.6),
+                ],
+                s,
+            ));
+        }
         Console => {
             for y in [-6., 0., 6.] {
                 let x = if y == 0. { 4. } else { -3. };
@@ -247,6 +290,7 @@ fn libelle(o: Onglet) -> &'static str {
         Console => "nav.prefs",
         Sauvegardes => "nav.saves",
         Personnalisation => "nav.look",
+        Bonus => "nav.bonus",
         Commandes => "nav.controls",
         Aide => "nav.help",
         Outils => "nav.more",
@@ -280,6 +324,24 @@ fn edition(path: &Path) -> (String, ShellColor, bool) {
         lab,
     )
 }
+fn famille_console(path: &Path) -> FamilleConsole {
+    let (_, _, lab) = edition(path);
+    if lab {
+        return FamilleConsole::MyLab;
+    }
+    let e = Edition::depuis_le_nom(path);
+    let nom = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if e != Edition::Inconnue || nom.contains("paradise") {
+        FamilleConsole::Paradise
+    } else {
+        FamilleConsole::Autre
+    }
+}
+
 pub(super) fn vignette(
     ui: &Ui,
     r: Rect,
@@ -510,8 +572,8 @@ impl TamagotchiApp {
     }
     fn nav(&mut self, ui: &mut Ui, compact: bool) {
         for (key, items) in [
-            ("nav.space", &[Accueil, Sauvegardes, Personnalisation][..]),
-            ("nav.app", &[Console, Commandes, Aide, Outils][..]),
+            ("nav.space", &[Accueil, Sauvegardes, Personnalisation, Bonus][..]),
+            ("nav.app", &[Console, Commandes, Outils, Aide][..]),
         ] {
             if !compact {
                 ui.add_space(13.);
@@ -767,6 +829,7 @@ impl TamagotchiApp {
                             Console => self.preferences(ui),
                             Sauvegardes => self.parties(ui),
                             Personnalisation => self.atelier(ui, ctx),
+                            Bonus => self.page_bonus(ui),
                             Commandes => carte(ui, |ui| {
                                 if crate::ui::touches_panel::dessiner(
                                     ui,
@@ -1073,95 +1136,165 @@ impl TamagotchiApp {
                 info(ui, self.i18n.t("home.desc"));
             });
         } else {
-            let (n, cw) = colonnes(ui, 142., 4);
-            for row in chemins.chunks(n) {
-                ui.horizontal(|ui| {
-                    for p in row {
-                        let courant = self.load_path_input == p.to_string_lossy();
-                        let (label, palette, lab) = edition(p);
-                        let (r, rep) = tuile(ui, cw, 151., courant, &label);
-                        let image =
-                            Rect::from_center_size(r.center() - vec2(0., 21.), vec2(86., 88.));
-                        let style_console = if courant {
-                            Some(self.fond.clone())
-                        } else {
-                            self.espace.styles.get(p).cloned()
-                        };
-                        let illustration_tex = if courant {
-                            self.art.choix.as_ref().map(|(_, ill)| ill.apercu.clone())
-                        } else {
-                            let eff_id = style_console
-                                .as_ref()
-                                .map(|h| h.illustration_effective_pour_coque(palette, lab))
-                                .unwrap_or_else(|| {
-                                    Some(illustrations::id_pour_coque(palette, lab).to_string())
-                                });
-                            eff_id.and_then(|id| {
-                                if let Some(t) = self.art.miniature_par_id(ui.ctx(), &id, 256) {
-                                    Some(t)
-                                } else {
-                                    let defaut = illustrations::id_pour_coque(palette, lab);
-                                    self.art.miniature_par_id(ui.ctx(), defaut, 256)
-                                }
-                            })
-                        };
-                        if let Some(tex) = illustration_tex {
-                            let dim = tex.size_vec2();
-                            let dest = Rect::from_center_size(
-                                image.center(),
-                                dim * (image.size() / dim).min_elem(),
-                            );
-                            ui.painter().image(
-                                tex.id(),
-                                dest,
-                                Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
-                                Color32::WHITE,
-                            );
-                        } else {
-                            let coque_affichee = if courant {
-                                self.shell_color
-                            } else {
-                                style_console
-                                    .as_ref()
-                                    .and_then(|h| {
-                                        ShellColor::TOUTES
-                                            .into_iter()
-                                            .find(|c| c.nom() == h.modele)
-                                    })
-                                    .unwrap_or(palette)
-                            };
-                            vignette(ui, image, coque_affichee, lab, style_console.as_ref());
-                        }
-                        ui.painter().text(
-                            r.center() + vec2(0., 34.),
-                            Align2::CENTER_CENTER,
-                            court(&label, (cw / 9.) as usize),
-                            FontId::new(16., egui::FontFamily::Name("titre".into())),
-                            ENCRE,
-                        );
-                        ui.painter().text(
-                            r.center() + vec2(0., 56.),
-                            Align2::CENTER_CENTER,
-                            self.i18n.t(if courant {
-                                "home.active"
-                            } else {
-                                "home.select"
-                            }),
-                            FontId::proportional(13.),
-                            if courant { VIOLET } else { GRIS },
-                        );
-                        if rep
-                            .on_hover_text(p.file_name().unwrap_or_default().to_string_lossy())
+            let mut groupes: Vec<(FamilleConsole, Vec<PathBuf>)> = FamilleConsole::ORDRE
+                .into_iter()
+                .map(|f| {
+                    let items: Vec<PathBuf> = chemins
+                        .iter()
+                        .filter(|p| famille_console(p) == f)
+                        .cloned()
+                        .collect();
+                    (f, items)
+                })
+                .filter(|(_, items)| !items.is_empty())
+                .collect();
+
+            // Reinitialise le filtre si la famille choisie n'a plus de console.
+            if let Some(filtre) = self.espace.filtre_famille {
+                if !groupes.iter().any(|(f, _)| *f == filtre) {
+                    self.espace.filtre_famille = None;
+                }
+            }
+
+            let plusieurs_familles = groupes.len() >= 2;
+            if plusieurs_familles {
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    let tout_label = self
+                        .i18n
+                        .t_args("home.filter_all", &[("n", &chemins.len().to_string())]);
+                    if ui
+                        .selectable_label(self.espace.filtre_famille.is_none(), tout_label)
+                        .clicked()
+                    {
+                        self.espace.filtre_famille = None;
+                    }
+                    for (fam, items) in &groupes {
+                        let lib = format!("{} ({})", self.i18n.t(fam.cle()), items.len());
+                        if ui
+                            .selectable_label(self.espace.filtre_famille == Some(*fam), lib)
                             .clicked()
-                            && !courant
                         {
-                            self.load_firmware(p.clone());
-                            if self.load_path_input != p.to_string_lossy() {
-                                self.espace.erreur = self.status_msg.clone();
-                            }
+                            self.espace.filtre_famille = Some(*fam);
                         }
                     }
                 });
+                ui.add_space(4.);
+            }
+
+            if let Some(filtre) = self.espace.filtre_famille {
+                groupes.retain(|(f, _)| *f == filtre);
+            }
+
+            let (n, cw) = colonnes(ui, 142., 4);
+            let afficher_entetes = plusieurs_familles && self.espace.filtre_famille.is_none();
+            for (fam, items) in groupes {
+                if afficher_entetes {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(self.i18n.t(fam.cle()))
+                                .size(15.5)
+                                .family(egui::FontFamily::Name("titre".into()))
+                                .color(VIOLET),
+                        );
+                        ui.label(
+                            RichText::new(format!("({})", items.len()))
+                                .size(13.)
+                                .color(GRIS),
+                        );
+                    });
+                    ui.add_space(2.);
+                }
+                for row in items.chunks(n) {
+                    ui.horizontal(|ui| {
+                        for p in row {
+                            let courant = self.load_path_input == p.to_string_lossy();
+                            let (label, palette, lab) = edition(p);
+                            let (r, rep) = tuile(ui, cw, 151., courant, &label);
+                            let image =
+                                Rect::from_center_size(r.center() - vec2(0., 21.), vec2(86., 88.));
+                            let style_console = if courant {
+                                Some(self.fond.clone())
+                            } else {
+                                self.espace.styles.get(p).cloned()
+                            };
+                            let illustration_tex = if courant {
+                                self.art.choix.as_ref().map(|(_, ill)| ill.apercu.clone())
+                            } else {
+                                let eff_id = style_console
+                                    .as_ref()
+                                    .map(|h| h.illustration_effective_pour_coque(palette, lab))
+                                    .unwrap_or_else(|| {
+                                        Some(illustrations::id_pour_coque(palette, lab).to_string())
+                                    });
+                                eff_id.and_then(|id| {
+                                    if let Some(t) = self.art.miniature_par_id(ui.ctx(), &id, 256) {
+                                        Some(t)
+                                    } else {
+                                        let defaut = illustrations::id_pour_coque(palette, lab);
+                                        self.art.miniature_par_id(ui.ctx(), defaut, 256)
+                                    }
+                                })
+                            };
+                            if let Some(tex) = illustration_tex {
+                                let dim = tex.size_vec2();
+                                let dest = Rect::from_center_size(
+                                    image.center(),
+                                    dim * (image.size() / dim).min_elem(),
+                                );
+                                ui.painter().image(
+                                    tex.id(),
+                                    dest,
+                                    Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
+                                    Color32::WHITE,
+                                );
+                            } else {
+                                let coque_affichee = if courant {
+                                    self.shell_color
+                                } else {
+                                    style_console
+                                        .as_ref()
+                                        .and_then(|h| {
+                                            ShellColor::TOUTES
+                                                .into_iter()
+                                                .find(|c| c.nom() == h.modele)
+                                        })
+                                        .unwrap_or(palette)
+                                };
+                                vignette(ui, image, coque_affichee, lab, style_console.as_ref());
+                            }
+                            ui.painter().text(
+                                r.center() + vec2(0., 34.),
+                                Align2::CENTER_CENTER,
+                                court(&label, (cw / 9.) as usize),
+                                FontId::new(16., egui::FontFamily::Name("titre".into())),
+                                ENCRE,
+                            );
+                            ui.painter().text(
+                                r.center() + vec2(0., 56.),
+                                Align2::CENTER_CENTER,
+                                self.i18n.t(if courant {
+                                    "home.active"
+                                } else {
+                                    "home.select"
+                                }),
+                                FontId::proportional(13.),
+                                if courant { VIOLET } else { GRIS },
+                            );
+                            if rep
+                                .on_hover_text(p.file_name().unwrap_or_default().to_string_lossy())
+                                .clicked()
+                                && !courant
+                            {
+                                self.load_firmware(p.clone());
+                                if self.load_path_input != p.to_string_lossy() {
+                                    self.espace.erreur = self.status_msg.clone();
+                                }
+                            }
+                        }
+                    });
+                }
             }
             info(ui, self.i18n.t("home.choose"));
         }
@@ -1694,7 +1827,6 @@ impl TamagotchiApp {
                 self.dessiner_la_cle(ui);
             });
         });
-        self.portefeuille(ui);
         carte(ui, |ui| {
             titre(ui, self.i18n.t("prefs.remote"));
             self.serveur(ui);

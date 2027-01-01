@@ -147,6 +147,7 @@ impl TamagotchiApp {
             for (cle, onglet) in [
                 ("nav.saves", Onglet::Sauvegardes),
                 ("nav.look", Onglet::Personnalisation),
+                ("nav.bonus", Onglet::Bonus),
                 ("nav.prefs", Onglet::Console),
                 ("nav.controls", Onglet::Commandes),
             ] {
