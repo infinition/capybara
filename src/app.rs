@@ -170,6 +170,7 @@ pub struct TamagotchiApp {
     mode_applique: Option<Mode>,
     last_window_position: Option<egui::Pos2>,
     pub machine: Machine,
+    pub(crate) partenaire: Option<liaison::PartenaireActif>,
     pub uart_bridge: UartBridge,
     pub audio: AudioEngine,
     recorder: Option<crate::capture::Recorder>,
@@ -512,6 +513,7 @@ impl TamagotchiApp {
             mode_applique: None,
             last_window_position: None,
             machine,
+            partenaire: None,
             uart_bridge: UartBridge::default(),
             audio,
             recorder: None,
@@ -2575,6 +2577,7 @@ impl eframe::App for TamagotchiApp {
     /// passage, la derniere sauvegarde du jeu pourrait rester en memoire.
     fn on_exit(&mut self) {
         if let Some(recorder) = &mut self.recorder { let _ = recorder.finish(); }
+        self.arreter_partenaire(true);
         self.uart_bridge.disconnect();
         let _ = self.machine.ecrire_sauvegarde();
         // Les reglages de son ont pu changer sans qu'on ouvre d'emplacement :
@@ -2915,6 +2918,7 @@ impl eframe::App for TamagotchiApp {
                 // titre puisqu'elle attendait des donnees. Le pont ne bloque
                 // plus sur le port, cet appel ne coute qu'un verrou.
                 self.uart_bridge.poll_serial(&mut self.machine.periph.uart);
+                self.avancer_partenaire();
                 // La melodie se suit ici, pas une fois par image : elle change
                 // de note plusieurs fois en cent cinquante millisecondes, et un
                 // releve par image n'en attraperait que des morceaux, dans le
@@ -2948,6 +2952,7 @@ impl eframe::App for TamagotchiApp {
         }
         // Recopie sans attendre les octets que le firmware vient d'emettre.
         self.uart_bridge.poll_serial(&mut self.machine.periph.uart);
+        self.relayer_uart_partenaire();
         // La partie suit le jeu sur le disque : eteindre l'ordinateur ne coute
         // plus rien, la console retrouve son personnage au prochain lancement.
         self.tenir_la_sauvegarde();
@@ -3074,3 +3079,4 @@ mod parties;
 
 mod raccourcis;
 mod portefeuille;
+mod liaison;

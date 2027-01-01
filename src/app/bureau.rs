@@ -43,6 +43,33 @@ pub(super) enum ActionBonus {
 }
 
 #[derive(Default)]
+pub(super) struct AtelierArc2 {
+    pub ouvert: bool,
+    pub base_octets: Vec<u8>,
+    pub nom: String,
+    pub prix_achat: u16,
+    pub prix_vente: u16,
+    pub sprites_info: Vec<crate::emulator::catalogue::SpriteArc2Info>,
+    pub sprites_remplaces: std::collections::HashMap<usize, image::RgbaImage>,
+    pub textures_sprites: std::collections::HashMap<usize, egui::TextureHandle>,
+}
+
+#[derive(Default)]
+pub(super) struct EditeurGenes {
+    pub ouvert: bool,
+    pub espece_cible: Option<(u16, u8)>,
+    pub yeux_cible: Option<Option<u16>>, // Some(None)=origine, Some(Some(id))=yeux du perso id
+    pub couleur_cible: Option<u8>,
+    pub filtre_espece: String,
+    pub filtre_stade: u16, // 0=tous, 2..5
+    pub filtre_yeux: String,
+    pub apercu_cle: (u16, Option<u16>, u8),
+    pub apercu_tex: Option<egui::TextureHandle>,
+    pub nuances_cle: u16,
+    pub nuances: Vec<[u8; 3]>,
+}
+
+#[derive(Default)]
 pub(super) struct Espace {
     pub apercu: Option<String>,
     pub survol: Option<String>,
@@ -53,6 +80,10 @@ pub(super) struct Espace {
     pub filtre_objets: String,
     pub categorie_objets: u8,
     pub sac_seulement: bool,
+    pub filtre_arc2: String,
+    pub source_arc2: String,
+    pub atelier_arc2: AtelierArc2,
+    pub editeur_genes: EditeurGenes,
     pub champ_visite: usize,
     pub catalogue_cle: String,
     pub catalogue: crate::emulator::catalogue::CatalogueRom,
@@ -62,6 +93,9 @@ pub(super) struct Espace {
     pub arc2_locaux_cle: String,
     pub arc2_locaux: Vec<crate::emulator::catalogue::ObjetArc2Local>,
     pub icones_arc2_locaux: std::collections::HashMap<u32, Option<egui::TextureHandle>>,
+    pub partenaires_cle: String,
+    pub partenaires_locaux: Vec<super::liaison::SauvegardePartenaire>,
+    pub portraits_partenaires: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     pub resumes_slots: std::collections::HashMap<
         PathBuf,
         (Option<std::time::SystemTime>, Option<crate::emulator::compagnon::ResumeTama>),

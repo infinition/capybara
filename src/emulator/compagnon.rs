@@ -1464,6 +1464,135 @@ pub fn appliquer_editions_paradise(
     Ok(modif)
 }
 
+/// Scelle le bloc fantome/genes de 16 Ko (somme u32 sur [8..longueur] + oppose).
+pub fn sceller_fantome(rec: &mut [u8], longueur: usize) {
+    if rec.len() < TAILLE_RECORD || longueur < TAILLE_SPRITES || longueur > TAILLE_RECORD {
+        return;
+    }
+    let ln = (longueur + 3) & !3;
+    ecrire_u32(rec, 0x10C, ln as u32);
+    let mut sum: u32 = 0;
+    let mut o = 8usize;
+    while o + 4 <= ln {
+        sum = sum.wrapping_add(lire_u32(rec, o).unwrap_or(0));
+        o += 4;
+    }
+    ecrire_u32(rec, 0, sum);
+    ecrire_u32(rec, 4, sum.wrapping_neg());
+}
+
+/// Modifie directement l'espece (ID + stade), les yeux (genes d'un autre personnage
+/// ou retour aux yeux d'origine) et/ou la palette de couleur du Tama actif.
+/// Met a jour simultanement la page de reglages, l'enregistrement actif de 16 Ko
+/// et son miroir en Flash.
+pub fn modifier_espece_et_genes(
+    flash: &[u8],
+    edition: Edition,
+    nouvelle_espece: Option<(u16, u8)>,
+    nouveaux_yeux: Option<Option<(u16, &[u8], &[u8])>>,
+    nouvelle_couleur: Option<u8>,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let t = lay.tama;
+    let mut id_courant = lire_u16(&page, t + 4).unwrap_or(0);
+    let mut stage_courant = (page[t + 0x18] >> 2) & 7;
+    if id_courant == 0 || id_courant == 0xFFFF || !(1..=5).contains(&stage_courant) {
+        return Err("aucun Tama actif a modifier".into());
+    }
+
+    if let Some((new_id, new_stage)) = nouvelle_espece {
+        if !(2..=5).contains(&new_stage) || new_id == 0 || new_id == 0xFFFF {
+            return Err("espece ou stade invalide".into());
+        }
+        id_courant = new_id;
+        stage_courant = new_stage;
+        ecrire_u16(&mut page, t + 4, new_id);
+        ecrire_u16(&mut page, t + 6, new_id);
+        page[t + 0x18] = (page[t + 0x18] & !0x1C) | ((new_stage & 7) << 2);
+        ecrire_u32(&mut page, t + 0x48, 0);
+    }
+    if let Some(col) = nouvelle_couleur {
+        page[t + 0x19] = (page[t + 0x19] & !31) | (col & 31);
+    }
+
+    let mut modif = ModifFlash { pages: Vec::new() };
+    if nouvelle_espece.is_some() || nouveaux_yeux.is_some() {
+        let mut rec = flash
+            .get(lay.active..lay.active + TAILLE_RECORD)
+            .ok_or_else(|| "zone active hors limites".to_string())?
+            .to_vec();
+        if fantome_valide(&rec, true).is_none() {
+            rec.fill(0);
+            rec[8] = 1;
+            ecrire_u16(&mut rec, 0x0C, id_courant);
+            ecrire_u16(&mut rec, 0x0E, id_courant);
+            ecrire_u16(&mut rec, 0xFC, stage_courant as u16);
+            ecrire_u16(&mut rec, 0x10A, id_courant);
+            sceller_fantome(&mut rec, TAILLE_SPRITES);
+        }
+        ecrire_u16(&mut rec, 0x0E, id_courant);
+        ecrire_u16(&mut rec, 0xFC, stage_courant as u16);
+        ecrire_u16(&mut rec, 0x10A, id_courant);
+
+        if let Some(choix_yeux) = nouveaux_yeux {
+            // Reconstruit les 6 slots de sprites a partir de TAILLE_SPRITES (0x1D34) en preservant l'en-tete 0x140..0x1D34.
+            let mut parts: [Option<Vec<u8>>; 6] = [None, None, None, None, None, None];
+            for p in 0..6 {
+                let st = lire_u32(&rec, 0x110 + 8 * p).unwrap_or(0) as usize;
+                let sz = lire_u32(&rec, 0x114 + 8 * p).unwrap_or(0) as usize;
+                if sz >= 24 && st >= TAILLE_SPRITES && st + sz <= TAILLE_RECORD {
+                    parts[p] = Some(rec[st..st + sz].to_vec());
+                }
+            }
+            match choix_yeux {
+                None => {
+                    ecrire_u16(&mut rec, 0x0C, id_courant);
+                    parts[1] = None;
+                    parts[4] = None;
+                }
+                Some((eye_id, grand, petit)) => {
+                    ecrire_u16(&mut rec, 0x0C, eye_id);
+                    parts[1] = Some(grand.to_vec());
+                    parts[4] = Some(petit.to_vec());
+                }
+            }
+            rec[0x110..0x140].fill(0);
+            rec[TAILLE_SPRITES..TAILLE_RECORD].fill(0);
+            let mut cur = TAILLE_SPRITES;
+            for p in 0..6 {
+                if let Some(ref blob) = parts[p] {
+                    let al = (blob.len() + 3) & !3;
+                    if cur + al > TAILLE_RECORD {
+                        return Err("sprites trop volumineux pour le bloc actif (16 Ko)".into());
+                    }
+                    ecrire_u32(&mut rec, 0x110 + 8 * p, cur as u32);
+                    ecrire_u32(&mut rec, 0x114 + 8 * p, al as u32);
+                    rec[cur..cur + blob.len()].copy_from_slice(blob);
+                    cur += al;
+                }
+            }
+            sceller_fantome(&mut rec, cur);
+        } else {
+            let ln = lire_u32(&rec, 0x10C).unwrap_or(TAILLE_SPRITES as u32) as usize;
+            sceller_fantome(&mut rec, ln.clamp(TAILLE_SPRITES, TAILLE_RECORD));
+        }
+
+        modif.ajouter_record(lay.active, &rec);
+        if let Some(miroir) = adresse_miroir_actif(flash, lay) {
+            modif.ajouter_record(miroir, &rec);
+        }
+    }
+
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
 /// Avance le compteur d'evolution du stade courant jusqu'a son seuil afin que
 /// le firmware declenche l'evolution naturelle du Tama juste apres relance.
 pub fn declencher_evolution_paradise(
@@ -2383,6 +2512,25 @@ mod tests {
             assert_eq!(res_direct, res_epars);
             assert_eq!(res_epars.id, 3139);
             assert_eq!(res_epars.niveau, 8);
+
+            // 9. Modification directe espece + yeux (genes) + couleur
+            let faux_yeux_g = vec![0xA7u8; 40];
+            let faux_yeux_p = vec![0xA7u8; 28];
+            let p = modifier_espece_et_genes(
+                &flash,
+                edition,
+                Some((4100, 5)),
+                Some(Some((4017, &faux_yeux_g, &faux_yeux_p))),
+                Some(11),
+            )
+            .unwrap();
+            appliquer_brut(&mut flash, &p);
+            let e_gene = inspecter(&flash, edition).unwrap();
+            assert_eq!(e_gene.id, 4100);
+            assert_eq!(e_gene.stage, 5);
+            assert_eq!(e_gene.couleur_corps, 11);
+            assert!(e_gene.fantome_actif_valide);
+            assert_eq!(lire_u16(&flash, lay.active + 0x0C), Some(4017));
         }
     }
 

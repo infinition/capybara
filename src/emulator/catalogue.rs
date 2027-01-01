@@ -403,11 +403,12 @@ fn blitter(dst: &mut RgbaImage, src: &RgbaImage, ox: i32, oy: i32) {
     }
 }
 
+const GLYPHS_LATIN: &str = " 0123456789+-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\"#$%&'()*,./:;<=>?@[¥]^_`{|}~ÀÁÂÃÄÆÇÉÈÊËÎÏÓÒÔÕÖŒÙÚÛÜŸÍÌÑ¿¡°";
+
 fn decode_glyph_latin(code: u16) -> Option<char> {
-    const TABLE: &str = " 0123456789+-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\"#$%&'()*,./:;<=>?@[¥]^_`{|}~ÀÁÂÃÄÆÇÉÈÊËÎÏÓÒÔÕÖŒÙÚÛÜŸÍÌÑ¿¡°";
     if (305..305 + 127).contains(&code) {
         let idx = (code - 305) as usize;
-        if let Some(ch) = TABLE.chars().nth(idx) {
+        if let Some(ch) = GLYPHS_LATIN.chars().nth(idx) {
             return Some(ch);
         }
     }
@@ -420,6 +421,37 @@ fn decode_glyph_latin(code: u16) -> Option<char> {
         382 => Some('/'),
         _ => None,
     }
+}
+
+fn encode_glyph_latin(ch: char) -> Option<u16> {
+    let norm = match ch {
+        '’' | '‘' => '\'',
+        '\u{2013}' | '\u{2014}' => '-',
+        'à' => 'À',
+        'â' => 'Â',
+        'é' => 'É',
+        'è' => 'È',
+        'ê' => 'Ê',
+        'ë' => 'Ë',
+        'î' => 'Î',
+        'ï' => 'Ï',
+        'ô' => 'Ô',
+        'ù' => 'Ù',
+        'û' => 'Û',
+        'ü' => 'Ü',
+        'ç' => 'Ç',
+        'œ' => 'Œ',
+        'æ' => 'Æ',
+        other => other,
+    };
+    GLYPHS_LATIN
+        .chars()
+        .position(|c| c == norm)
+        .map(|i| 305 + i as u16)
+}
+
+fn rgb_to_rgb565(r: u8, g: u8, b: u8) -> u16 {
+    (((r as u16 >> 3) & 31) << 11) | (((g as u16 >> 2) & 63) << 5) | ((b as u16 >> 3) & 31)
 }
 
 fn lire_chaine_table(tab: &[u8], idx: usize) -> Option<String> {
@@ -799,14 +831,99 @@ impl CatalogueRom {
         normaliser_miniature(&img, 56)
     }
 
-    /// Compose un portrait 64x64 transparent du personnage (corps + yeux + bouche)
-    /// directement depuis le pack de sprites du dump charge.
-    pub fn portrait_personnage(&self, rom: &[u8], id: u16, pal_set: usize) -> Option<RgbaImage> {
+    /// Extrait les blocs sprites bruts (yeux grands 64x32 + yeux petits 32x16)
+    /// d'un personnage directement depuis le pack de sprites du dump charge.
+    pub fn sprites_yeux_bruts(&self, rom: &[u8], id: u16) -> Option<(Vec<u8>, Vec<u8>)> {
         if self.est_mylab {
             return None;
         }
-        let entree = self.personnages.get(&id)?;
+        let groupe = self.personnages.get(&id)?.groupe_sprite?;
+        let (_, _, root) = arc_parse(rom, ASSET_BASE_PARADISE)?;
+        let spr_pack = rom.get(
+            ASSET_BASE_PARADISE + root.get(1)?.offset
+                ..ASSET_BASE_PARADISE + root.get(1)?.offset + root.get(1)?.ulen,
+        )?;
+        let ranges = pack_ranges(spr_pack)?;
+        let (e0, e1) = *ranges.get(groupe + 1)?;
+        let (s0, s1) = *ranges.get(groupe + 4)?;
+        Some((spr_pack[e0..e1].to_vec(), spr_pack[s0..s1].to_vec()))
+    }
+
+    /// Extrait une couleur dominante representative pour chacune des palettes corps
+    /// (jusqu'a 16 nuances) d'un personnage depuis son sprite corps.
+    pub fn couleurs_corps_personnage(&self, rom: &[u8], id: u16) -> Vec<[u8; 3]> {
+        let mut out = Vec::new();
+        if self.est_mylab {
+            return out;
+        }
+        let Some(groupe) = self.personnages.get(&id).and_then(|e| e.groupe_sprite) else {
+            return out;
+        };
+        let Some((_, _, root)) = arc_parse(rom, ASSET_BASE_PARADISE) else {
+            return out;
+        };
+        let Some(spr_pack) = rom.get(
+            ASSET_BASE_PARADISE + root.get(1).map(|e| e.offset).unwrap_or(0)
+                ..ASSET_BASE_PARADISE
+                    + root.get(1).map(|e| e.offset + e.ulen).unwrap_or(0),
+        ) else {
+            return out;
+        };
+        let Some(ranges) = pack_ranges(spr_pack) else {
+            return out;
+        };
+        let Some(&(b0, b1)) = ranges.get(groupe) else {
+            return out;
+        };
+        let e = &spr_pack[b0..b1];
+        let Some(h) = sprite_header(e) else {
+            return out;
+        };
+        let pal_count = (h.num_pal as usize).clamp(1, 16);
+        // Decode frame 0 une fois avec la palette 0 pour reperer la couleur dominante hors contour sombre.
+        for p in 0..pal_count {
+            let Some((img, _, _)) = decoder_sprite_frame0(e, p) else {
+                continue;
+            };
+            let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+            for px in img.pixels() {
+                if px[3] == 0 {
+                    continue;
+                }
+                let rgb = [px[0], px[1], px[2]];
+                let lum = rgb[0] as u32 + rgb[1] as u32 + rgb[2] as u32;
+                if lum < 90 {
+                    continue;
+                }
+                *counts.entry(rgb).or_insert(0) += 1;
+            }
+            let best = counts
+                .into_iter()
+                .max_by_key(|&(_, c)| c)
+                .map(|(rgb, _)| rgb)
+                .unwrap_or([200, 190, 220]);
+            out.push(best);
+        }
+        out
+    }
+
+    /// Compose un portrait 64x64 transparent en combinant le corps de `body_id`,
+    /// les yeux de `eyes_id` (ou ceux de `body_id` si None) et la palette `pal_set`.
+    pub fn portrait_personnage_custom(
+        &self,
+        rom: &[u8],
+        body_id: u16,
+        eyes_id: Option<u16>,
+        pal_set: usize,
+    ) -> Option<RgbaImage> {
+        if self.est_mylab {
+            return None;
+        }
+        let entree = self.personnages.get(&body_id)?;
         let groupe = entree.groupe_sprite?;
+        let eyes_groupe = eyes_id
+            .and_then(|eid| self.personnages.get(&eid)?.groupe_sprite)
+            .unwrap_or(groupe);
         let (_, _, root) = arc_parse(rom, ASSET_BASE_PARADISE)?;
         let spr_pack = rom.get(
             ASSET_BASE_PARADISE + root.get(1)?.offset
@@ -814,7 +931,7 @@ impl CatalogueRom {
         )?;
         let ranges = pack_ranges(spr_pack)?;
         let (b0, b1) = *ranges.get(groupe)?;
-        let (e0, e1) = *ranges.get(groupe + 1)?;
+        let (e0, e1) = *ranges.get(eyes_groupe + 1)?;
         let (m0, m1) = *ranges.get(groupe + 2)?;
 
         let (body, _, _) = decoder_sprite_frame0(&spr_pack[b0..b1], pal_set)?;
@@ -837,6 +954,12 @@ impl CatalogueRom {
             );
         }
         Some(out)
+    }
+
+    /// Compose un portrait 64x64 transparent du personnage (corps + yeux + bouche)
+    /// directement depuis le pack de sprites du dump charge.
+    pub fn portrait_personnage(&self, rom: &[u8], id: u16, pal_set: usize) -> Option<RgbaImage> {
+        self.portrait_personnage_custom(rom, id, None, pal_set)
     }
 }
 
@@ -967,6 +1090,423 @@ pub fn analyser_objet_arc2_lang(bytes: &[u8], fr: bool) -> Option<ObjetArc2> {
 /// Valide et lit un fichier Lab Item autonome (format ARC2 de 16 Ko ou compact).
 pub fn analyser_objet_arc2(bytes: &[u8]) -> Option<ObjetArc2> {
     analyser_objet_arc2_lang(bytes, false)
+}
+
+/// Information sur un sprite individuel a l'interieur d'un objet Lab Item ARC2.
+#[derive(Debug, Clone)]
+pub struct SpriteArc2Info {
+    pub index: usize,
+    pub sw: u8,
+    pub sh: u8,
+    pub frames: u16,
+    pub apercu: RgbaImage,
+}
+
+/// Extrait tous les sprites (dimensions + apercu frame 0) contenus dans un objet ARC2.
+pub fn sprites_objet_arc2(bytes: &[u8]) -> Vec<SpriteArc2Info> {
+    let mut out = Vec::new();
+    let Some((_, _, ents)) = arc_parse(bytes, 0) else {
+        return out;
+    };
+    let Some(spr_ent) = ents.get(1) else {
+        return out;
+    };
+    let Some(spr_pack) = bytes.get(spr_ent.offset..spr_ent.offset + spr_ent.ulen) else {
+        return out;
+    };
+    let Some(ranges) = pack_ranges(spr_pack) else {
+        return out;
+    };
+    for (idx, &(a, b)) in ranges.iter().enumerate() {
+        let slice = &spr_pack[a..b];
+        let Some(h) = sprite_header(slice) else {
+            continue;
+        };
+        if let Some((img, _, _)) = decoder_sprite_frame0(slice, 0) {
+            let apercu = normaliser_miniature(&img, 56).unwrap_or(img);
+            out.push(SpriteArc2Info {
+                index: idx,
+                sw: h.sw,
+                sh: h.sh,
+                frames: h.num_sprites,
+                apercu,
+            });
+        }
+    }
+    out
+}
+
+fn rle_encode_byte(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0usize;
+    while i < data.len() {
+        let mut run = 1usize;
+        while i + run < data.len() && run < 127 && data[i + run] == data[i] {
+            run += 1;
+        }
+        if run >= 3 {
+            out.push(run as u8);
+            out.push(data[i]);
+            i += run;
+        } else {
+            let start = i;
+            let mut lit = 0usize;
+            while i + lit < data.len() && lit < 127 {
+                if i + lit + 2 < data.len()
+                    && data[i + lit] == data[i + lit + 1]
+                    && data[i + lit] == data[i + lit + 2]
+                {
+                    break;
+                }
+                lit += 1;
+            }
+            out.push(0x80 | (lit as u8));
+            out.extend_from_slice(&data[start..start + lit]);
+            i += lit;
+        }
+    }
+    out.push(0);
+    out
+}
+
+fn dist_rgb2(a: [u8; 3], b: [u8; 3]) -> i32 {
+    let dr = a[0] as i32 - b[0] as i32;
+    let dg = a[1] as i32 - b[1] as i32;
+    let db = a[2] as i32 - b[2] as i32;
+    dr * dr * 2 + dg * dg * 4 + db * db * 3
+}
+
+/// Quantifie une image RGBA libre vers un bloc sprite 4bpp RLE+XOR compatible Paradise
+/// (exactement `sw x sh`, index 0 transparent, 15 couleurs RGB565 optimales).
+fn quantifier_png_vers_sprite_arc2(orig_entry: &[u8], img: &RgbaImage) -> Option<Vec<u8>> {
+    let h = sprite_header(orig_entry)?;
+    let w = (h.sw as u32).max(1);
+    let hh = (h.sh as u32).max(1);
+    let iw = (h.iw as u32).max(1);
+    let ih = (h.ih as u32).max(1);
+    let out_w = w * iw;
+    let out_h = hh * ih;
+    let ns = (h.num_sprites as usize).max((iw * ih) as usize);
+    let npal = (h.num_pal as usize).max(1);
+
+    // Recadre puis ajuste l'image importee dans out_w x out_h en preservant le ratio.
+    let (src_w, src_h) = img.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (src_w, src_h, 0u32, 0u32);
+    for y in 0..src_h {
+        for x in 0..src_w {
+            if img.get_pixel(x, y)[3] >= 96 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    let mut canvas = RgbaImage::new(out_w, out_h);
+    if min_x <= max_x && min_y <= max_y {
+        let cw = max_x - min_x + 1;
+        let ch = max_y - min_y + 1;
+        let mut crop = RgbaImage::new(cw, ch);
+        for y in 0..ch {
+            for x in 0..cw {
+                crop.put_pixel(x, y, *img.get_pixel(min_x + x, min_y + y));
+            }
+        }
+        let scale = (out_w as f32 / cw as f32).min(out_h as f32 / ch as f32);
+        let nw = ((cw as f32 * scale).round() as u32).clamp(1, out_w);
+        let nh = ((ch as f32 * scale).round() as u32).clamp(1, out_h);
+        let filter = if cw <= out_w * 2 && ch <= out_h * 2 {
+            image::imageops::FilterType::Nearest
+        } else {
+            image::imageops::FilterType::Triangle
+        };
+        let resized = image::imageops::resize(&crop, nw, nh, filter);
+        blitter(
+            &mut canvas,
+            &resized,
+            ((out_w - nw) / 2) as i32,
+            ((out_h - nh) / 2) as i32,
+        );
+    }
+
+    // Selectionne jusqu'a 15 couleurs RGB565 representatives (popularite + eloignement minimal).
+    let mut hist: HashMap<u16, usize> = HashMap::new();
+    for px in canvas.pixels() {
+        if px[3] >= 128 {
+            let c565 = rgb_to_rgb565(px[0], px[1], px[2]);
+            *hist.entry(c565).or_insert(0) += 1;
+        }
+    }
+    let mut tris: Vec<(u16, usize)> = hist.into_iter().collect();
+    tris.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
+    let mut pal565: Vec<u16> = vec![0xF81F]; // index 0 = transparent (magenta cle)
+    let mut pal_rgb: Vec<[u8; 3]> = vec![[255, 0, 255]];
+    for seuil in [900i32, 250, 0] {
+        for &(c565, _) in &tris {
+            if pal565.len() >= 16 {
+                break;
+            }
+            if pal565[1..].contains(&c565) {
+                continue;
+            }
+            let rgb = rgb565_to_rgb(c565);
+            if seuil > 0
+                && pal_rgb[1..]
+                    .iter()
+                    .any(|&ex| dist_rgb2(ex, rgb) < seuil)
+            {
+                continue;
+            }
+            pal565.push(c565);
+            pal_rgb.push(rgb);
+        }
+    }
+    while pal565.len() < 16 {
+        pal565.push(0);
+        pal_rgb.push([0, 0, 0]);
+    }
+
+    // Encode les tuiles (iw * ih) en 4bpp, puis repete sur les frames de l'animation.
+    let npx = (w * hh) as usize;
+    let raw_size = (npx * 4).div_ceil(8);
+    let cells_per_frame = (iw * ih) as usize;
+    let mut cell_blobs: Vec<Vec<u8>> = Vec::with_capacity(cells_per_frame);
+    for gy in 0..ih {
+        for gx in 0..iw {
+            let mut raw = vec![0u8; raw_size];
+            for k in 0..npx {
+                let px = canvas.get_pixel(gx * w + (k as u32 % w), gy * hh + (k as u32 / w));
+                let idx: u8 = if px[3] < 128 {
+                    0
+                } else {
+                    let rgb = [px[0], px[1], px[2]];
+                    (1..16)
+                        .min_by_key(|&c| dist_rgb2(pal_rgb[c], rgb))
+                        .unwrap_or(1) as u8
+                };
+                let byte_i = k >> 1;
+                if k & 1 == 0 {
+                    raw[byte_i] |= idx & 0x0F;
+                } else {
+                    raw[byte_i] |= (idx & 0x0F) << 4;
+                }
+            }
+            let mut rle = rle_encode_byte(&raw);
+            for b in &mut rle {
+                *b ^= 0x53;
+            }
+            cell_blobs.push(rle);
+        }
+    }
+
+    let pal_offset: u16 = 24;
+    let pix_offset: u16 = pal_offset + (npal * 32) as u16;
+    let mut out = vec![0u8; pix_offset as usize];
+    // Conserve les 4 premiers octets de l'en-tete d'origine puis ecrit le descripteur 4bpp RLE+XOR.
+    out[0..4].copy_from_slice(&orig_entry[0..4]);
+    out[4] = F_XOR | F_RLE_BYTE | F_TRANSP | 0x03;
+    out[5] = 2; // 4bpp
+    out[6..8].copy_from_slice(&(ns as u16).to_le_bytes());
+    out[8] = h.sw;
+    out[9] = h.sh;
+    out[10] = h.ox as u8;
+    out[11] = h.oy as u8;
+    out[12] = h.iw;
+    out[13] = h.ih;
+    out[14] = orig_entry[14];
+    out[15] = npal as u8;
+    out[16..18].copy_from_slice(&0u16.to_le_bytes()); // transp = index 0
+    out[18..20].copy_from_slice(&pal_offset.to_le_bytes());
+    out[20..22].copy_from_slice(&pix_offset.to_le_bytes());
+    out[22..24].copy_from_slice(&orig_entry[22..24]);
+
+    for p in 0..npal {
+        let base = pal_offset as usize + p * 32;
+        for (k, &c565) in pal565.iter().enumerate() {
+            out[base + 2 * k..base + 2 * k + 2].copy_from_slice(&c565.to_le_bytes());
+        }
+    }
+
+    // Table des frames (ns * 8 octets), pointant vers les blobs dedupliques.
+    let mut data_off = ns * 8;
+    let mut cell_offs = Vec::with_capacity(cells_per_frame);
+    for blob in &cell_blobs {
+        cell_offs.push((data_off as u32, blob.len() as u32));
+        data_off += blob.len();
+    }
+    for s in 0..ns {
+        let (off, ln) = cell_offs[s % cells_per_frame];
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&ln.to_le_bytes());
+    }
+    for blob in &cell_blobs {
+        out.extend_from_slice(blob);
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    Some(out)
+}
+
+fn construire_table_texte_item(nom: &str) -> Vec<u8> {
+    let mut codes: Vec<u16> = nom
+        .trim()
+        .chars()
+        .filter_map(encode_glyph_latin)
+        .take(36)
+        .collect();
+    if codes.is_empty() {
+        codes.extend("ITEM".chars().filter_map(encode_glyph_latin));
+    }
+    codes.push(0);
+    // Format natif a 2 chaines (idx 1 = nom, idx 2 = copie/description courte).
+    let n = 2u16;
+    let s1 = n + 2; // 4 mots = 8 octets
+    let s2 = s1 + codes.len() as u16;
+    let end = s2 + codes.len() as u16;
+    let mut out = Vec::with_capacity(end as usize * 2);
+    for w in [n, s1, s2, end] {
+        out.extend_from_slice(&w.to_le_bytes());
+    }
+    for &c in &codes {
+        out.extend_from_slice(&c.to_le_bytes());
+    }
+    for &c in &codes {
+        out.extend_from_slice(&c.to_le_bytes());
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn empaqueter_arc2(entrees: &[Vec<u8>], pad_16ko: bool) -> Result<Vec<u8>, String> {
+    let n = entrees.len();
+    let header_len = 16 + 16 * n;
+    let mut off = header_len;
+    let mut corps = Vec::new();
+    let mut meta = Vec::with_capacity(n);
+    for e in entrees {
+        meta.push((off as u32, e.len() as u32));
+        corps.extend_from_slice(e);
+        off += e.len();
+        while off % 4 != 0 {
+            corps.push(0);
+            off += 1;
+        }
+    }
+    if pad_16ko && off > 0x4000 {
+        return Err(format!(
+            "l'objet ARC2 depasse 16 Ko ({off} octets, max 16384)"
+        ));
+    }
+    let total = if pad_16ko { 0x4000 } else { off };
+    let mut out = vec![0u8; total];
+    out[0..4].copy_from_slice(b"ARC2");
+    let length = (total - 16) as u32;
+    out[8..12].copy_from_slice(&length.to_le_bytes());
+    out[12..16].copy_from_slice(&(n as u32).to_le_bytes());
+    for (i, &(eoff, elen)) in meta.iter().enumerate() {
+        let base = 16 + 16 * i;
+        out[base..base + 4].copy_from_slice(&0u32.to_le_bytes());
+        out[base + 4..base + 8].copy_from_slice(&eoff.to_le_bytes());
+        out[base + 8..base + 12].copy_from_slice(&elen.to_le_bytes());
+        out[base + 12..base + 16].copy_from_slice(&elen.to_le_bytes());
+    }
+    out[header_len..header_len + corps.len()].copy_from_slice(&corps);
+    let chk = arc_checksum(&out, 0, length as usize);
+    out[4..8].copy_from_slice(&chk.to_le_bytes());
+    Ok(out)
+}
+
+/// Personnalise un Lab Item ARC2 existant (nom, prix d'achat, prix de vente et
+/// remplacement d'un ou plusieurs sprites par des images PNG/RGBA) et produit un
+/// fichier ARC2 valide de 16 Ko pret a etre installe en Flash ou exporte en `.bin`.
+pub fn personnaliser_objet_arc2(
+    base_bytes: &[u8],
+    nouveau_nom: &str,
+    prix_achat: u16,
+    prix_vente: u16,
+    sprites_remplaces: &[(usize, RgbaImage)],
+    fr: bool,
+) -> Result<ObjetArc2, String> {
+    let base = normaliser_arc2_16ko(base_bytes)
+        .ok_or_else(|| "objet ARC2 de base invalide".to_string())?;
+    let (_, _, ents) = arc_parse(&base, 0).ok_or_else(|| "entete ARC2 illisible".to_string())?;
+    if ents.len() != 3 {
+        return Err("archive ARC2 incomplete".into());
+    }
+
+    // 1. ent[0] : met a jour les prix d'achat (0xD2 -> 0xD2-64 = 0x92 dans ent[0]) et de vente (0x94).
+    let mut data_ent = base[ents[0].offset..ents[0].offset + ents[0].ulen].to_vec();
+    if data_ent.len() < 0x96 {
+        return Err("bloc de donnees ARC2 trop court".into());
+    }
+    data_ent[0x92..0x94].copy_from_slice(&prix_achat.to_le_bytes());
+    data_ent[0x94..0x96].copy_from_slice(&prix_vente.to_le_bytes());
+
+    // 2. ent[1] : reconstruit le SpritePack en remplacant les sprites modifies.
+    let orig_sp = &base[ents[1].offset..ents[1].offset + ents[1].ulen];
+    let spr_ent = if sprites_remplaces.is_empty() {
+        orig_sp.to_vec()
+    } else {
+        let ranges = pack_ranges(orig_sp).ok_or_else(|| "SpritePack ARC2 illisible".to_string())?;
+        let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(ranges.len());
+        for (idx, &(a, b)) in ranges.iter().enumerate() {
+            if let Some((_, img)) = sprites_remplaces.iter().find(|(i, _)| *i == idx) {
+                let mut enc = quantifier_png_vers_sprite_arc2(&orig_sp[a..b], img)
+                    .ok_or_else(|| format!("echec d'encodage du sprite #{idx}"))?;
+                while enc.len() % 4 != 0 {
+                    enc.push(0);
+                }
+                blobs.push(enc);
+            } else {
+                let mut orig = orig_sp[a..b].to_vec();
+                while orig.len() % 4 != 0 {
+                    orig.push(0);
+                }
+                blobs.push(orig);
+            }
+        }
+        let header_size = blobs.len() * 4;
+        let mut sp = Vec::new();
+        let mut cur = header_size;
+        for b in &blobs {
+            sp.extend_from_slice(&(cur as u32).to_le_bytes());
+            cur += b.len();
+        }
+        for b in &blobs {
+            sp.extend_from_slice(b);
+        }
+        sp
+    };
+
+    // 3. ent[2] : met a jour le nom dans toutes les langues du TextARC.
+    let orig_text_off = ents[2].offset;
+    let (_, _, lang_ents) =
+        arc_parse(&base, orig_text_off).ok_or_else(|| "TextARC illisible".to_string())?;
+    let nom_propre = nouveau_nom.trim();
+    let text_ent = if nom_propre.is_empty() {
+        base[orig_text_off..orig_text_off + ents[2].ulen].to_vec()
+    } else {
+        let table_latine = construire_table_texte_item(nom_propre);
+        let mut langs: Vec<Vec<u8>> = Vec::with_capacity(lang_ents.len());
+        for (li, le) in lang_ents.iter().enumerate() {
+            if (1..=6).contains(&li) {
+                langs.push(table_latine.clone());
+            } else {
+                langs.push(
+                    base[orig_text_off + le.offset..orig_text_off + le.offset + le.ulen].to_vec(),
+                );
+            }
+        }
+        empaqueter_arc2(&langs, false)?
+    };
+
+    let packed = empaqueter_arc2(&[data_ent, spr_ent, text_ent], true)?;
+    analyser_objet_arc2_lang(&packed, fr)
+        .ok_or_else(|| "objet ARC2 reconstruit invalide".to_string())
 }
 
 /// Objet Labo ARC2 extrait a la volee d'un dump local de l'utilisateur
@@ -1201,5 +1741,28 @@ mod tests {
         );
         assert!(locaux.len() >= 5, "devrait detecter les ARC2 locaux");
         assert_eq!(ok_minis, locaux.len(), "toutes les miniatures ARC2 doivent se decoder");
+
+        // Verifie aussi le customizer ARC2 (nom, prix, remplacement sprite PNG) sur un vrai objet local.
+        let base = &locaux[0].objet;
+        let mut fake_png = RgbaImage::new(32, 32);
+        for y in 4..28 {
+            for x in 4..28 {
+                fake_png.put_pixel(x, y, Rgba([240, 80, 120, 255]));
+            }
+        }
+        let custom = personnaliser_objet_arc2(
+            &base.octets,
+            "CAPY TEST",
+            777,
+            333,
+            &[(0, fake_png)],
+            true,
+        )
+        .expect("personnalisation ARC2 doit reussir");
+        assert_eq!(custom.nom, "CAPY TEST");
+        assert_eq!(custom.prix_achat, 777);
+        assert_eq!(custom.prix_vente, 333);
+        assert_eq!(custom.octets.len(), 0x4000);
+        assert!(icone_objet_arc2(&custom.octets).is_some());
     }
 }
