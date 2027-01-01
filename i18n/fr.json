@@ -297,5 +297,7 @@
   "look.template_saved": "Gabarit faceplate enregistré : {path}",
   "look.imported": "PNG importés",
   "look.builtin": "Coques intégrées",
-  "look.classic_hint": "Pour personnaliser toutes les couleurs, calques, boutons et reliefs, passez sur une coque classique."
+  "look.classic_hint": "Pour personnaliser toutes les couleurs, calques, boutons et reliefs, passez sur une coque classique.",
+  "look.credit_prefix": "Illustrations Paradise par",
+  "look.credit_suffix": "(merci pour sa contribution)."
 }

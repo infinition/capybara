@@ -297,5 +297,7 @@
   "look.template_saved": "Faceplate template saved: {path}",
   "look.imported": "Imported PNGs",
   "look.builtin": "Built-in shells",
-  "look.classic_hint": "To customize all colors, layers, buttons, and depth, switch to a classic shell."
+  "look.classic_hint": "To customize all colors, layers, buttons, and depth, switch to a classic shell.",
+  "look.credit_prefix": "Paradise shell artwork by",
+  "look.credit_suffix": "(thank you for contributing)."
 }

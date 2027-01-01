@@ -1279,6 +1279,27 @@ impl TamagotchiApp {
                     });
                 }
 
+                if !est_mylab {
+                    ui.add_space(4.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.label(
+                            egui::RichText::new(self.i18n.t("look.credit_prefix"))
+                                .size(12.5)
+                                .color(GRIS),
+                        );
+                        ui.hyperlink_to(
+                            egui::RichText::new("@katubug").size(12.5),
+                            "https://github.com/katubug",
+                        );
+                        ui.label(
+                            egui::RichText::new(self.i18n.t("look.credit_suffix"))
+                                .size(12.5)
+                                .color(GRIS),
+                        );
+                    });
+                }
+
                 ui.add_space(6.);
                 ui.separator();
                 ui.label(egui::RichText::new(self.i18n.t("look.imported")).strong());

@@ -297,5 +297,7 @@
   "look.template_saved": "面板模板已保存：{path}",
   "look.imported": "已导入的 PNG",
   "look.builtin": "内置外壳",
-  "look.classic_hint": "如需自定义所有颜色、图层、按键和立体感，请切换到经典外壳。"
+  "look.classic_hint": "如需自定义所有颜色、图层、按键和立体感，请切换到经典外壳。",
+  "look.credit_prefix": "Paradise 外壳插画作者：",
+  "look.credit_suffix": "（感谢贡献）。"
 }
