@@ -882,9 +882,18 @@ impl TamagotchiApp {
                 if let Some(message) = &self.espace.information {
                     badge(ui, message.clone());
                 }
+                match o {
+                    Bonus => self.barre_onglets_bonus(ui),
+                    Outils | Uart | Inspection => self.barre_onglets_outils(ui),
+                    _ => {}
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .id_salt(("pages", o as u8))
+                    .id_salt((
+                        "pages",
+                        o as u8,
+                        if o == Bonus { self.espace.bonus_onglet } else { 0 },
+                    ))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         match o {
@@ -1874,7 +1883,7 @@ impl TamagotchiApp {
             self.retenir_la_partie();
         }
     }
-    fn outils(&mut self, ui: &mut Ui) {
+    fn barre_onglets_outils(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             for o in [Outils, Uart, Inspection] {
                 if ui
@@ -1892,6 +1901,10 @@ impl TamagotchiApp {
                 }
             }
         });
+        ui.add_space(6.);
+    }
+
+    fn outils(&mut self, ui: &mut Ui) {
         if self.onglet != Outils {
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 ui.set_min_width(490.);

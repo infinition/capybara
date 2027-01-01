@@ -382,6 +382,40 @@ impl TamagotchiApp {
         }
     }
 
+    pub(super) fn barre_onglets_bonus(&mut self, ui: &mut egui::Ui) {
+        if self.machine.empreinte.is_none() {
+            return;
+        }
+        let cles: &[&str] = if self.machine.periph.display.my_lab {
+            &[
+                "bonus.tab_general",
+                "bonus.tab_items",
+                "bonus.tab_missions",
+                "bonus.tab_clock",
+            ]
+        } else {
+            &[
+                "bonus.tab_general",
+                "bonus.tab_fields",
+                "bonus.tab_items",
+                "bonus.tab_link",
+                "bonus.tab_missions",
+                "bonus.tab_clock",
+            ]
+        };
+        ui.horizontal_wrapped(|ui| {
+            for (idx, cle) in cles.iter().enumerate() {
+                if ui
+                    .selectable_label(self.espace.bonus_onglet == idx, self.i18n.t(cle))
+                    .clicked()
+                {
+                    self.espace.bonus_onglet = idx;
+                }
+            }
+        });
+        ui.add_space(6.);
+    }
+
     pub(super) fn page_bonus(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         if self.machine.empreinte.is_none() {
             carte(ui, |ui| {
@@ -396,29 +430,6 @@ impl TamagotchiApp {
             self.page_bonus_mylab(ui, ctx);
             return;
         }
-
-        // Sous-onglets clairs et compacts pour Paradise.
-        ui.horizontal_wrapped(|ui| {
-            for (idx, cle) in [
-                "bonus.tab_general",
-                "bonus.tab_fields",
-                "bonus.tab_items",
-                "bonus.tab_link",
-                "bonus.tab_missions",
-                "bonus.tab_clock",
-            ]
-            .iter()
-            .enumerate()
-            {
-                if ui
-                    .selectable_label(self.espace.bonus_onglet == idx, self.i18n.t(cle))
-                    .clicked()
-                {
-                    self.espace.bonus_onglet = idx;
-                }
-            }
-        });
-        ui.add_space(6.);
 
         let etat = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition);
         match self.espace.bonus_onglet {
@@ -521,25 +532,6 @@ impl TamagotchiApp {
     }
 
     fn page_bonus_mylab(&mut self, ui: &mut egui::Ui, ctx: &Context) {
-        ui.horizontal_wrapped(|ui| {
-            for (idx, cle) in [
-                "bonus.tab_general",
-                "bonus.tab_items",
-                "bonus.tab_missions",
-                "bonus.tab_clock",
-            ]
-            .iter()
-            .enumerate()
-            {
-                if ui
-                    .selectable_label(self.espace.bonus_onglet == idx, self.i18n.t(cle))
-                    .clicked()
-                {
-                    self.espace.bonus_onglet = idx;
-                }
-            }
-        });
-        ui.add_space(4.);
         let etat = compagnon::inspecter_mylab(&self.machine.bus.flash.data);
         match self.espace.bonus_onglet {
             0 => {
