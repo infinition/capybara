@@ -37,6 +37,9 @@ impl FamilleConsole {
 pub(super) enum ActionBonus {
     Ressusciter { etoile: Option<usize> },
     Echanger { champ: usize, slot: usize, id: u16, nom_champ: &'static str },
+    Deplacer { de_champ: usize, de_slot: usize, vers_champ: usize, id: u16 },
+    RetirerResident { champ: usize, slot: usize, id: u16 },
+    SupprimerEtoile { slot: usize, id: u16 },
 }
 
 #[derive(Default)]
@@ -46,6 +49,12 @@ pub(super) struct Espace {
     pub credit: Option<(u32, u32)>,
     pub saisie_gp: String,
     pub action_bonus: Option<ActionBonus>,
+    pub bonus_onglet: usize,
+    pub filtre_objets: String,
+    pub champ_visite: usize,
+    pub catalogue_cle: String,
+    pub catalogue: crate::emulator::catalogue::CatalogueRom,
+    pub portraits: std::collections::HashMap<(u16, usize), egui::TextureHandle>,
     pub filtre_famille: Option<FamilleConsole>,
     pub survol_moniteur_depuis: Option<f64>,
     pub information: Option<String>,
@@ -829,7 +838,7 @@ impl TamagotchiApp {
                             Console => self.preferences(ui),
                             Sauvegardes => self.parties(ui),
                             Personnalisation => self.atelier(ui, ctx),
-                            Bonus => self.page_bonus(ui),
+                            Bonus => self.page_bonus(ui, ctx),
                             Commandes => carte(ui, |ui| {
                                 if crate::ui::touches_panel::dessiner(
                                     ui,

@@ -1,6 +1,10 @@
 use super::{bureau::*, *};
-use crate::emulator::compagnon::{self, EtatParadise, ModifFlash, PLAFOND_POINTS};
+use crate::emulator::catalogue::{self, CatalogueRom};
+use crate::emulator::compagnon::{
+    self, EditsParadise, EtatMyLab, EtatParadise, HorlogeJeu, ModifFlash, PLAFOND_POINTS,
+};
 use crate::emulator::{sauvegarde, Edition};
+use egui::{vec2, ColorImage, Context, TextureHandle, TextureOptions};
 
 // Acces direct en SRAM verifie sur une revision de Neon Planets (sans redemarrage).
 const REVISION_NEON_SRAM: &str = "-0ed69349";
@@ -29,7 +33,57 @@ fn cible_manuelle(saisie: &str, avant: u32) -> Option<u32> {
     (valeur <= PLAFOND_POINTS && valeur != avant).then_some(valeur)
 }
 
+fn format_horloge(h: HorlogeJeu) -> String {
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        h.annee, h.mois, h.jour, h.heure, h.minute, h.seconde
+    )
+}
+
+fn delta_vers_heure(h: HorlogeJeu, heure_cible: u16) -> i64 {
+    let cur = h.heure as i64 * 3600 + h.minute as i64 * 60 + h.seconde as i64;
+    let cible = heure_cible as i64 * 3600;
+    cible - cur
+}
+
 impl TamagotchiApp {
+    fn assurer_catalogue(&mut self) {
+        let Some(ref emp) = self.machine.empreinte else {
+            return;
+        };
+        let fr = self.i18n.language() == Language::Fr;
+        let cle = format!("{emp}:{}:{fr}", self.machine.periph.display.my_lab);
+        if self.espace.catalogue_cle == cle {
+            return;
+        }
+        self.espace.catalogue = CatalogueRom::charger(
+            &self.machine.bus.flash.data,
+            self.machine.edition,
+            self.machine.periph.display.my_lab,
+            fr,
+        );
+        self.espace.portraits.clear();
+        self.espace.catalogue_cle = cle;
+    }
+
+    fn portrait_texture(&mut self, ctx: &Context, id: u16, pal_set: usize) -> Option<TextureHandle> {
+        let cle = (id, pal_set);
+        if let Some(t) = self.espace.portraits.get(&cle) {
+            return Some(t.clone());
+        }
+        let img = self
+            .espace
+            .catalogue
+            .portrait_personnage(&self.machine.bus.flash.data, id, pal_set)?;
+        let data = ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        );
+        let tex = ctx.load_texture(format!("tama:{id}:{pal_set}"), data, TextureOptions::NEAREST);
+        self.espace.portraits.insert(cle, tex.clone());
+        Some(tex)
+    }
+
     fn version_sram_verifiee(&self) -> bool {
         self.machine.edition == Edition::Neon
             && !self.machine.periph.display.my_lab
@@ -146,7 +200,7 @@ impl TamagotchiApp {
         }
     }
 
-    pub(super) fn page_bonus(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn page_bonus(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         if self.machine.empreinte.is_none() {
             carte(ui, |ui| {
                 titre(ui, self.i18n.t("nav.bonus"));
@@ -154,33 +208,104 @@ impl TamagotchiApp {
             });
             return;
         }
+        self.assurer_catalogue();
+
         if self.machine.periph.display.my_lab {
-            let etat_lab = compagnon::inspecter_mylab(&self.machine.bus.flash.data);
-            self.carte_portefeuille_valeur(
-                ui,
-                etat_lab.as_ref().map(|e| (e.points, false)),
-                etat_lab.as_ref().map(|e| e.niveau),
-            );
-            carte(ui, |ui| {
-                titre(ui, self.i18n.t("nav.bonus"));
-                info(ui, self.i18n.t("bonus.mylab_note"));
-            });
+            self.page_bonus_mylab(ui);
             return;
         }
 
-        let etat = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition);
-        let source = self
-            .solde_sram()
-            .map(|s| (s, true))
-            .or_else(|| etat.as_ref().map(|e| (e.points, false)));
-        self.carte_portefeuille_valeur(ui, source, None);
-        self.carte_soins(ui, etat.as_ref());
-        self.carte_revivre(ui, etat.as_ref());
-        self.carte_swap(ui, etat.as_ref());
-        carte(ui, |ui| {
-            titre(ui, self.i18n.t("bonus.items_title"));
-            info(ui, self.i18n.t("bonus.items_soon"));
+        // Sous-onglets clairs et compacts pour Paradise.
+        ui.horizontal_wrapped(|ui| {
+            for (idx, cle) in [
+                "bonus.tab_general",
+                "bonus.tab_fields",
+                "bonus.tab_items",
+                "bonus.tab_missions",
+                "bonus.tab_clock",
+            ]
+            .iter()
+            .enumerate()
+            {
+                if ui
+                    .selectable_label(self.espace.bonus_onglet == idx, self.i18n.t(cle))
+                    .clicked()
+                {
+                    self.espace.bonus_onglet = idx;
+                }
+            }
         });
+        ui.add_space(4.);
+
+        let etat = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition);
+        match self.espace.bonus_onglet {
+            0 => {
+                let source = self
+                    .solde_sram()
+                    .map(|s| (s, true))
+                    .or_else(|| etat.as_ref().map(|e| (e.points, false)));
+                self.carte_portefeuille_valeur(ui, source, None);
+                self.carte_soins_et_editeur(ui, ctx, etat.as_ref());
+                self.carte_revivre(ui, ctx, etat.as_ref());
+            }
+            1 => {
+                self.carte_champs_et_swap(ui, ctx, etat.as_ref());
+                self.carte_revivre(ui, ctx, etat.as_ref());
+            }
+            2 => {
+                self.carte_sac_paradise(ui, etat.as_ref());
+                self.carte_arc2(ui, etat.as_ref());
+            }
+            3 => {
+                self.carte_missions_paradise(ui, etat.as_ref());
+            }
+            _ => {
+                self.carte_horloge_paradise(ui, etat.as_ref());
+                self.carte_visites_paradise(ui, etat.as_ref());
+            }
+        }
+    }
+
+    fn page_bonus_mylab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (idx, cle) in [
+                "bonus.tab_general",
+                "bonus.tab_items",
+                "bonus.tab_missions",
+                "bonus.tab_clock",
+            ]
+            .iter()
+            .enumerate()
+            {
+                if ui
+                    .selectable_label(self.espace.bonus_onglet == idx, self.i18n.t(cle))
+                    .clicked()
+                {
+                    self.espace.bonus_onglet = idx;
+                }
+            }
+        });
+        ui.add_space(4.);
+        let etat = compagnon::inspecter_mylab(&self.machine.bus.flash.data);
+        match self.espace.bonus_onglet {
+            0 => {
+                self.carte_portefeuille_valeur(
+                    ui,
+                    etat.as_ref().map(|e| (e.points, false)),
+                    etat.as_ref().map(|e| e.niveau),
+                );
+                self.carte_niveau_mylab(ui, etat.as_ref());
+            }
+            1 => {
+                self.carte_sac_mylab(ui, etat.as_ref());
+            }
+            2 => {
+                self.carte_tresors_mylab(ui, etat.as_ref());
+            }
+            _ => {
+                self.carte_horloge_mylab(ui, etat.as_ref());
+            }
+        }
     }
 
     fn carte_portefeuille_valeur(
@@ -203,7 +328,6 @@ impl TamagotchiApp {
                         .t_args("bonus.mylab_level", &[("lvl", &lvl.to_string())]),
                 );
             }
-
             if self.espace.credit.is_some_and(|(ancien, _)| ancien != n) {
                 self.espace.credit = None;
             }
@@ -265,38 +389,63 @@ impl TamagotchiApp {
         });
     }
 
-    fn carte_soins(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_soins_et_editeur(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        etat: Option<&EtatParadise>,
+    ) {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("bonus.care_title"));
             let Some(e) = etat else {
                 info(ui, self.i18n.t("bonus.no_save"));
                 return;
             };
-            ui.label(self.i18n.t_args(
-                "bonus.stats",
-                &[
-                    ("lvl", &e.niveau.to_string()),
-                    ("hunger", &e.faim.to_string()),
-                    ("happy", &e.bonheur.to_string()),
-                    ("age", &e.age.to_string()),
-                ],
-            ));
-            ui.horizontal_wrapped(|ui| {
-                badge(
-                    ui,
-                    self.i18n.t(if e.malade != 0 {
-                        "bonus.sick"
-                    } else {
-                        "bonus.healthy"
-                    }),
-                );
-                if e.caca > 0 {
-                    badge(
-                        ui,
-                        self.i18n
-                            .t_args("bonus.poop_count", &[("n", &e.caca.to_string())]),
-                    );
+            let nom_tama = self.espace.catalogue.nom_personnage(e.id);
+            let portrait = if e.vivant {
+                self.portrait_texture(ctx, e.id, (e.couleur_corps as usize).min(15))
+            } else {
+                None
+            };
+            ui.horizontal(|ui| {
+                if let Some(tex) = portrait {
+                    ui.image((tex.id(), vec2(52., 52.)));
                 }
+                ui.vertical(|ui| {
+                    if e.vivant {
+                        ui.label(
+                            egui::RichText::new(format!("{nom_tama} (#{})", e.id))
+                                .strong()
+                                .size(16.),
+                        );
+                    }
+                    ui.label(self.i18n.t_args(
+                        "bonus.stats",
+                        &[
+                            ("lvl", &e.niveau.to_string()),
+                            ("hunger", &e.faim.to_string()),
+                            ("happy", &e.bonheur.to_string()),
+                            ("age", &e.age.to_string()),
+                        ],
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        badge(
+                            ui,
+                            self.i18n.t(if e.malade != 0 {
+                                "bonus.sick"
+                            } else {
+                                "bonus.healthy"
+                            }),
+                        );
+                        if e.caca > 0 {
+                            badge(
+                                ui,
+                                self.i18n
+                                    .t_args("bonus.poop_count", &[("n", &e.caca.to_string())]),
+                            );
+                        }
+                    });
+                });
             });
             ui.add_space(4.);
             if ui
@@ -314,10 +463,92 @@ impl TamagotchiApp {
                     Err(err) => self.espace.erreur = Some(err),
                 }
             }
+
+            // Editeur rapide de parametres (niveau, age, carburant, erreurs, palette).
+            ui.add_space(4.);
+            ui.collapsing(self.i18n.t("bonus.editor_title"), |ui| {
+                let mut edits = EditsParadise::default();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(self.i18n.t("bonus.level"));
+                    for lvl in [0u8, 3, 5, 8, 10] {
+                        if ui
+                            .selectable_label(e.niveau == lvl, format!("Lv.{lvl}"))
+                            .clicked()
+                            && e.niveau != lvl
+                        {
+                            edits.niveau = Some(lvl);
+                        }
+                    }
+                    if e.niveau < 10 && ui.small_button("+1").clicked() {
+                        edits.niveau = Some(e.niveau + 1);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} : {}", self.i18n.t("bonus.age"), e.age));
+                    if ui.small_button("+1").clicked() {
+                        edits.age = Some(e.age.saturating_add(1).min(999));
+                    }
+                    if ui.small_button("+5").clicked() {
+                        edits.age = Some(e.age.saturating_add(5).min(999));
+                    }
+                    if e.age > 0 && ui.small_button("0").clicked() {
+                        edits.age = Some(0);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{} : {}/60", self.i18n.t("bonus.fuel"), e.carburant));
+                    if e.carburant < 60 && ui.small_button("60/60").clicked() {
+                        edits.carburant = Some(60);
+                    }
+                    ui.label(format!(
+                        "{} : {}",
+                        self.i18n.t("bonus.mistakes"),
+                        e.erreurs_soin
+                    ));
+                    if e.erreurs_soin > 0 && ui.small_button("0").clicked() {
+                        edits.erreurs_soin = Some(0);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "{} : {}",
+                        self.i18n.t("bonus.color"),
+                        e.couleur_corps
+                    ));
+                    if ui.small_button("-").clicked() {
+                        edits.couleur_corps = Some(if e.couleur_corps == 0 {
+                            15
+                        } else {
+                            e.couleur_corps - 1
+                        });
+                    }
+                    if ui.small_button("+").clicked() {
+                        edits.couleur_corps = Some((e.couleur_corps + 1) % 16);
+                    }
+                });
+                if edits.niveau.is_some()
+                    || edits.age.is_some()
+                    || edits.carburant.is_some()
+                    || edits.erreurs_soin.is_some()
+                    || edits.couleur_corps.is_some()
+                {
+                    match compagnon::appliquer_editions_paradise(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        &edits,
+                    ) {
+                        Ok(modif) => {
+                            let msg = self.i18n.t("bonus.edited");
+                            self.appliquer_modif_compagnon(modif, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            });
         });
     }
 
-    fn carte_revivre(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_revivre(&mut self, ui: &mut egui::Ui, ctx: &Context, etat: Option<&EtatParadise>) {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("bonus.revive_title"));
             info(ui, self.i18n.t("bonus.revive_desc"));
@@ -344,18 +575,33 @@ impl TamagotchiApp {
                 ui.add_space(4.);
                 ui.label(egui::RichText::new(self.i18n.t("bonus.revive_stars")).strong());
                 for star in &e.etoiles {
+                    let nom = self.espace.catalogue.nom_personnage(star.id);
+                    let tex = self.portrait_texture(ctx, star.id, 0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(self.i18n.t_args(
-                            "bonus.revive_star_row",
-                            &[
-                                ("slot", &(star.slot + 1).to_string()),
-                                ("id", &star.id.to_string()),
-                                ("age", &star.age.to_string()),
-                            ],
+                        if let Some(t) = tex {
+                            ui.image((t.id(), vec2(36., 36.)));
+                        }
+                        ui.label(format!(
+                            "{} · {}",
+                            nom,
+                            self.i18n.t_args(
+                                "bonus.revive_star_row",
+                                &[
+                                    ("slot", &(star.slot + 1).to_string()),
+                                    ("id", &star.id.to_string()),
+                                    ("age", &star.age.to_string()),
+                                ],
+                            )
                         ));
                         if ui.button(self.i18n.t("bonus.revive_star_btn")).clicked() {
                             self.espace.action_bonus = Some(ActionBonus::Ressusciter {
                                 etoile: Some(star.slot),
+                            });
+                        }
+                        if e.vivant && ui.small_button(self.i18n.t("bonus.delete_star")).clicked() {
+                            self.espace.action_bonus = Some(ActionBonus::SupprimerEtoile {
+                                slot: star.slot,
+                                id: star.id,
                             });
                         }
                     });
@@ -364,35 +610,69 @@ impl TamagotchiApp {
                 info(ui, self.i18n.t("bonus.revive_none"));
             }
 
-            if let Some(ActionBonus::Ressusciter { etoile }) = self.espace.action_bonus.clone() {
-                ui.separator();
-                ui.strong(self.i18n.t("bonus.revive_confirm"));
-                ui.horizontal_wrapped(|ui| {
-                    if bouton(ui, self.i18n.t("gp.apply")) {
-                        match compagnon::ressusciter(
-                            &self.machine.bus.flash.data,
-                            self.machine.edition,
-                            etoile,
-                        ) {
-                            Ok(modif) => {
-                                let msg = self.i18n.t("bonus.revive_done");
-                                self.appliquer_modif_compagnon(modif, msg, true);
-                            }
-                            Err(err) => {
-                                self.espace.erreur = Some(err);
-                                self.espace.action_bonus = None;
+            match self.espace.action_bonus.clone() {
+                Some(ActionBonus::Ressusciter { etoile }) => {
+                    ui.separator();
+                    ui.strong(self.i18n.t("bonus.revive_confirm"));
+                    ui.horizontal_wrapped(|ui| {
+                        if bouton(ui, self.i18n.t("gp.apply")) {
+                            match compagnon::ressusciter(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                etoile,
+                            ) {
+                                Ok(modif) => {
+                                    let msg = self.i18n.t("bonus.revive_done");
+                                    self.appliquer_modif_compagnon(modif, msg, true);
+                                }
+                                Err(err) => {
+                                    self.espace.erreur = Some(err);
+                                    self.espace.action_bonus = None;
+                                }
                             }
                         }
-                    }
-                    if ui.button(self.i18n.t("save.cancel")).clicked() {
-                        self.espace.action_bonus = None;
-                    }
-                });
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.action_bonus = None;
+                        }
+                    });
+                }
+                Some(ActionBonus::SupprimerEtoile { slot, id }) => {
+                    let nom = self.espace.catalogue.nom_personnage(id);
+                    ui.separator();
+                    ui.strong(self.i18n.t_args("bonus.confirm_star_del", &[("name", &nom)]));
+                    ui.horizontal_wrapped(|ui| {
+                        if bouton(ui, self.i18n.t("gp.apply")) {
+                            match compagnon::supprimer_etoile(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                slot,
+                            ) {
+                                Ok(modif) => {
+                                    let msg = self.i18n.t("bonus.star_deleted");
+                                    self.appliquer_modif_compagnon(modif, msg, false);
+                                }
+                                Err(err) => {
+                                    self.espace.erreur = Some(err);
+                                    self.espace.action_bonus = None;
+                                }
+                            }
+                        }
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.action_bonus = None;
+                        }
+                    });
+                }
+                _ => {}
             }
         });
     }
 
-    fn carte_swap(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_champs_et_swap(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        etat: Option<&EtatParadise>,
+    ) {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("bonus.swap_title"));
             info(ui, self.i18n.t("bonus.swap_desc"));
@@ -413,14 +693,23 @@ impl TamagotchiApp {
                 );
             }
             for res in &e.residents {
+                let nom = self.espace.catalogue.nom_personnage(res.id);
+                let tex = self.portrait_texture(ctx, res.id, 0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(self.i18n.t_args(
-                        "bonus.swap_row",
-                        &[
-                            ("field", res.nom_champ),
-                            ("slot", &(res.slot + 1).to_string()),
-                            ("id", &res.id.to_string()),
-                        ],
+                    if let Some(t) = tex {
+                        ui.image((t.id(), vec2(38., 38.)));
+                    }
+                    ui.label(format!(
+                        "{} · {}",
+                        nom,
+                        self.i18n.t_args(
+                            "bonus.swap_row",
+                            &[
+                                ("field", res.nom_champ),
+                                ("slot", &(res.slot + 1).to_string()),
+                                ("id", &res.id.to_string()),
+                            ],
+                        )
                     ));
                     if ui
                         .add_enabled(peut_swap, egui::Button::new(self.i18n.t("bonus.swap_btn")))
@@ -433,48 +722,716 @@ impl TamagotchiApp {
                             nom_champ: res.nom_champ,
                         });
                     }
-                });
-            }
-            if let Some(ActionBonus::Echanger {
-                champ,
-                slot,
-                id,
-                nom_champ,
-            }) = self.espace.action_bonus.clone()
-            {
-                ui.separator();
-                ui.strong(self.i18n.t_args(
-                    "bonus.swap_confirm",
-                    &[
-                        ("cur", &e.id.to_string()),
-                        ("target", &id.to_string()),
-                        ("field", nom_champ),
-                    ],
-                ));
-                ui.horizontal_wrapped(|ui| {
-                    if bouton(ui, self.i18n.t("gp.apply")) {
-                        match compagnon::echanger_avec_resident(
-                            &self.machine.bus.flash.data,
-                            self.machine.edition,
-                            champ,
-                            slot,
-                        ) {
-                            Ok(modif) => {
-                                let msg = self
-                                    .i18n
-                                    .t_args("bonus.swap_done", &[("id", &id.to_string())]);
-                                self.appliquer_modif_compagnon(modif, msg, false);
-                            }
-                            Err(err) => {
-                                self.espace.erreur = Some(err);
-                                self.espace.action_bonus = None;
+                    for autre in 0..3 {
+                        if autre != res.champ {
+                            let label = self
+                                .i18n
+                                .t_args("bonus.move_to", &[("field", e.noms_champs[autre])]);
+                            if ui.small_button(label).clicked() {
+                                self.espace.action_bonus = Some(ActionBonus::Deplacer {
+                                    de_champ: res.champ,
+                                    de_slot: res.slot,
+                                    vers_champ: autre,
+                                    id: res.id,
+                                });
                             }
                         }
                     }
-                    if ui.button(self.i18n.t("save.cancel")).clicked() {
-                        self.espace.action_bonus = None;
+                    if ui.small_button(self.i18n.t("bonus.remove")).clicked() {
+                        self.espace.action_bonus = Some(ActionBonus::RetirerResident {
+                            champ: res.champ,
+                            slot: res.slot,
+                            id: res.id,
+                        });
                     }
                 });
+            }
+
+            match self.espace.action_bonus.clone() {
+                Some(ActionBonus::Echanger {
+                    champ,
+                    slot,
+                    id,
+                    nom_champ,
+                }) => {
+                    ui.separator();
+                    ui.strong(self.i18n.t_args(
+                        "bonus.swap_confirm",
+                        &[
+                            ("cur", &e.id.to_string()),
+                            ("target", &id.to_string()),
+                            ("field", nom_champ),
+                        ],
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        if bouton(ui, self.i18n.t("gp.apply")) {
+                            match compagnon::echanger_avec_resident(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                champ,
+                                slot,
+                            ) {
+                                Ok(modif) => {
+                                    let msg = self
+                                        .i18n
+                                        .t_args("bonus.swap_done", &[("id", &id.to_string())]);
+                                    self.appliquer_modif_compagnon(modif, msg, false);
+                                }
+                                Err(err) => {
+                                    self.espace.erreur = Some(err);
+                                    self.espace.action_bonus = None;
+                                }
+                            }
+                        }
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.action_bonus = None;
+                        }
+                    });
+                }
+                Some(ActionBonus::Deplacer {
+                    de_champ,
+                    de_slot,
+                    vers_champ,
+                    id,
+                }) => {
+                    let nom = self.espace.catalogue.nom_personnage(id);
+                    let champ_nom = e.noms_champs[vers_champ];
+                    ui.separator();
+                    ui.strong(self.i18n.t_args(
+                        "bonus.confirm_move",
+                        &[("name", &nom), ("field", champ_nom)],
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        if bouton(ui, self.i18n.t("gp.apply")) {
+                            match compagnon::deplacer_resident(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                de_champ,
+                                de_slot,
+                                vers_champ,
+                            ) {
+                                Ok(modif) => {
+                                    let msg = self
+                                        .i18n
+                                        .t_args("bonus.moved", &[("field", champ_nom)]);
+                                    self.appliquer_modif_compagnon(modif, msg, false);
+                                }
+                                Err(err) => {
+                                    self.espace.erreur = Some(err);
+                                    self.espace.action_bonus = None;
+                                }
+                            }
+                        }
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.action_bonus = None;
+                        }
+                    });
+                }
+                Some(ActionBonus::RetirerResident { champ, slot, id }) => {
+                    let nom = self.espace.catalogue.nom_personnage(id);
+                    ui.separator();
+                    ui.strong(self.i18n.t_args("bonus.confirm_remove", &[("name", &nom)]));
+                    ui.horizontal_wrapped(|ui| {
+                        if bouton(ui, self.i18n.t("gp.apply")) {
+                            match compagnon::retirer_resident(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                champ,
+                                slot,
+                            ) {
+                                Ok(modif) => {
+                                    let msg = self.i18n.t("bonus.removed");
+                                    self.appliquer_modif_compagnon(modif, msg, false);
+                                }
+                                Err(err) => {
+                                    self.espace.erreur = Some(err);
+                                    self.espace.action_bonus = None;
+                                }
+                            }
+                        }
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.action_bonus = None;
+                        }
+                    });
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn carte_sac_paradise(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            let Some(e) = etat else {
+                titre(ui, self.i18n.t("bonus.items_title"));
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            titre(
+                ui,
+                self.i18n
+                    .t_args("bonus.bag_title", &[("n", &e.sac.len().to_string())]),
+            );
+            if e.sac.is_empty() {
+                info(ui, self.i18n.t("bonus.bag_empty"));
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("sac-paradise")
+                    .max_height(210.)
+                    .show(ui, |ui| {
+                        for item in &e.sac {
+                            let nom = self.espace.catalogue.nom_objet(item.id);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{nom} (#{}) · ×{}", item.id, item.quantite));
+                                if item.quantite > 0 && ui.small_button("-").clicked() {
+                                    if let Ok(m) = compagnon::modifier_sac_paradise(
+                                        &self.machine.bus.flash.data,
+                                        self.machine.edition,
+                                        item.slot,
+                                        item.quantite - 1,
+                                    ) {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                }
+                                let max_q = 15u8.saturating_sub(item.reserve);
+                                if item.quantite < max_q && ui.small_button("+").clicked() {
+                                    if let Ok(m) = compagnon::modifier_sac_paradise(
+                                        &self.machine.bus.flash.data,
+                                        self.machine.edition,
+                                        item.slot,
+                                        item.quantite + 1,
+                                    ) {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                }
+                            });
+                        }
+                    });
+            }
+
+            ui.separator();
+            ui.label(egui::RichText::new(self.i18n.t("bonus.bag_add_title")).strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.espace.filtre_objets)
+                    .hint_text(self.i18n.t("bonus.bag_search"))
+                    .desired_width(220.),
+            );
+            let q = self.espace.filtre_objets.trim().to_lowercase();
+            let correspondances: Vec<(u16, String)> = self
+                .espace
+                .catalogue
+                .objets
+                .iter()
+                .filter(|o| {
+                    q.is_empty()
+                        || o.nom.to_lowercase().contains(&q)
+                        || o.id.to_string().contains(&q)
+                })
+                .take(40)
+                .map(|o| (o.id, o.nom.clone()))
+                .collect();
+            egui::ScrollArea::vertical()
+                .id_salt("cat-paradise")
+                .max_height(180.)
+                .show(ui, |ui| {
+                    for (id, nom) in correspondances {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{nom} (#{id})"));
+                            if ui.small_button(format!("+1 {}", self.i18n.t("bonus.bag_add"))).clicked() {
+                                match compagnon::ajouter_objet_sac_paradise(
+                                    &self.machine.bus.flash.data,
+                                    self.machine.edition,
+                                    id,
+                                    1,
+                                ) {
+                                    Ok(m) => {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                    Err(err) => self.espace.erreur = Some(err),
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+    }
+
+    fn carte_arc2(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            let n = etat.map(|e| e.arc2_installes.len()).unwrap_or(0);
+            titre(
+                ui,
+                self.i18n
+                    .t_args("bonus.arc2_title", &[("n", &n.to_string())]),
+            );
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            if ui.button(self.i18n.t("bonus.arc2_import")).clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("ARC2 Lab Item", &["bin", "arc", "arc2"])
+                    .pick_file()
+                {
+                    match std::fs::read(&p) {
+                        Ok(bytes) => {
+                            if let Some(obj) = catalogue::analyser_objet_arc2(&bytes) {
+                                let nom = obj.nom.clone();
+                                match compagnon::installer_objet_arc2(
+                                    &self.machine.bus.flash.data,
+                                    self.machine.edition,
+                                    &obj,
+                                ) {
+                                    Ok(m) => {
+                                        let msg = self
+                                            .i18n
+                                            .t_args("bonus.arc2_installed", &[("name", &nom)]);
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                    Err(err) => self.espace.erreur = Some(err),
+                                }
+                            } else {
+                                self.espace.erreur = Some(self.i18n.t("bonus.arc2_invalid"));
+                            }
+                        }
+                        Err(err) => self.espace.erreur = Some(err.to_string()),
+                    }
+                }
+            }
+            if e.arc2_installes.is_empty() {
+                info(ui, self.i18n.t("bonus.arc2_empty"));
+            } else {
+                for slot in &e.arc2_installes {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("#{} · {} (ID {})", slot.slot + 1, slot.nom, slot.id));
+                        if ui.small_button(self.i18n.t("bonus.remove")).clicked() {
+                            match compagnon::retirer_objet_arc2(
+                                &self.machine.bus.flash.data,
+                                self.machine.edition,
+                                slot.slot,
+                            ) {
+                                Ok(m) => {
+                                    let msg = self.i18n.t("bonus.arc2_removed");
+                                    self.appliquer_modif_compagnon(m, msg, false);
+                                }
+                                Err(err) => self.espace.erreur = Some(err),
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn carte_missions_paradise(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            let Some(e) = etat else {
+                titre(ui, self.i18n.t("bonus.tab_missions"));
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            let done = e.missions.iter().filter(|m| m.complete).count();
+            ui.horizontal_wrapped(|ui| {
+                titre(
+                    ui,
+                    self.i18n
+                        .t_args("bonus.missions_title", &[("done", &done.to_string())]),
+                );
+                if done < 22 && ui.button(self.i18n.t("bonus.missions_all")).clicked() {
+                    let tous: Vec<(usize, bool)> = (0..22).map(|i| (i, true)).collect();
+                    match compagnon::modifier_missions(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        &tous,
+                    ) {
+                        Ok(m) => {
+                            let msg = self.i18n.t("bonus.missions_done");
+                            self.appliquer_modif_compagnon(m, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            });
+            for mission in &e.missions {
+                let mut val = mission.complete;
+                if ui.checkbox(&mut val, mission.nom).changed() {
+                    match compagnon::modifier_missions(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        &[(mission.index, val)],
+                    ) {
+                        Ok(m) => {
+                            let msg = self.i18n.t("bonus.missions_done");
+                            self.appliquer_modif_compagnon(m, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            }
+        });
+    }
+
+    fn carte_horloge_paradise(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.clock_title"));
+            info(ui, self.i18n.t("bonus.clock_desc"));
+            let Some(h) = etat.and_then(|e| e.horloge) else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            badge(
+                ui,
+                self.i18n
+                    .t_args("bonus.clock_now", &[("date", &format_horloge(h))]),
+            );
+            let mut delta: Option<i64> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (lbl, sec) in [
+                    ("-6 h", -6 * 3600),
+                    ("-1 h", -3600),
+                    ("+1 h", 3600),
+                    ("+6 h", 6 * 3600),
+                ] {
+                    if ui.button(lbl).clicked() {
+                        delta = Some(sec);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(self.i18n.t("bonus.clock_morning")).clicked() {
+                    delta = Some(delta_vers_heure(h, 9));
+                }
+                if ui.button(self.i18n.t("bonus.clock_noon")).clicked() {
+                    delta = Some(delta_vers_heure(h, 12));
+                }
+                if ui.button(self.i18n.t("bonus.clock_evening")).clicked() {
+                    delta = Some(delta_vers_heure(h, 20));
+                }
+            });
+            if let Some(d) = delta.filter(|&d| d != 0) {
+                match compagnon::decaler_horloge_paradise(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    d,
+                ) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.clock_done");
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            }
+        });
+    }
+
+    fn carte_visites_paradise(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.visit_title"));
+            info(ui, self.i18n.t("bonus.visit_desc"));
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            let peut_export = e.stage == 5 && e.fantome_actif_valide;
+            if !peut_export {
+                info(ui, self.i18n.t("bonus.visit_need_adult"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        peut_export,
+                        egui::Button::new(self.i18n.t("bonus.visit_export")),
+                    )
+                    .clicked()
+                {
+                    if let Some(ghost) = compagnon::exporter_fantome_actif(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                    ) {
+                        let nom = format!("tama-{}.ghost", e.id);
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_file_name(&nom)
+                            .add_filter("Ghost", &["ghost", "bin"])
+                            .save_file()
+                        {
+                            match std::fs::write(&dest, &ghost) {
+                                Ok(()) => {
+                                    let p = dest.display().to_string();
+                                    self.espace.information = Some(
+                                        self.i18n.t_args("bonus.visit_exported", &[("path", &p)]),
+                                    );
+                                }
+                                Err(err) => self.espace.erreur = Some(err.to_string()),
+                            }
+                        }
+                    }
+                }
+            });
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.i18n.t("bonus.visit_field"));
+                for i in 0..3 {
+                    if ui
+                        .selectable_label(self.espace.champ_visite == i, e.noms_champs[i])
+                        .clicked()
+                    {
+                        self.espace.champ_visite = i;
+                    }
+                }
+                if ui.button(self.i18n.t("bonus.visit_import")).clicked() {
+                    if let Some(src) = rfd::FileDialog::new()
+                        .add_filter("Ghost", &["ghost", "bin"])
+                        .pick_file()
+                    {
+                        match std::fs::read(&src) {
+                            Ok(bytes) => {
+                                let champ = self.espace.champ_visite.min(2);
+                                match compagnon::importer_fantome_dans_champ(
+                                    &self.machine.bus.flash.data,
+                                    self.machine.edition,
+                                    champ,
+                                    &bytes,
+                                ) {
+                                    Ok(m) => {
+                                        let msg = self.i18n.t_args(
+                                            "bonus.visit_imported",
+                                            &[("field", e.noms_champs[champ])],
+                                        );
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                    Err(err) => self.espace.erreur = Some(err),
+                                }
+                            }
+                            Err(err) => self.espace.erreur = Some(err.to_string()),
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Cartes My Lab
+    // -----------------------------------------------------------------------
+
+    fn carte_niveau_mylab(&mut self, ui: &mut egui::Ui, etat: Option<&EtatMyLab>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.mylab_progress"));
+            let Some(e) = etat else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            ui.horizontal_wrapped(|ui| {
+                for lvl in 1u8..=5 {
+                    if ui
+                        .selectable_label(e.niveau == lvl, format!("Lv.{lvl}"))
+                        .clicked()
+                        && e.niveau != lvl
+                    {
+                        match compagnon::modifier_niveau_mylab(&self.machine.bus.flash.data, lvl) {
+                            Ok(m) => {
+                                let msg = self.i18n.t("bonus.edited");
+                                self.appliquer_modif_compagnon(m, msg, false);
+                            }
+                            Err(err) => self.espace.erreur = Some(err),
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn carte_sac_mylab(&mut self, ui: &mut egui::Ui, etat: Option<&EtatMyLab>) {
+        carte(ui, |ui| {
+            let Some(e) = etat else {
+                titre(ui, self.i18n.t("bonus.items_title"));
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            titre(
+                ui,
+                self.i18n
+                    .t_args("bonus.bag_title", &[("n", &e.sac.len().to_string())]),
+            );
+            if e.sac.is_empty() {
+                info(ui, self.i18n.t("bonus.bag_empty"));
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt("sac-mylab")
+                    .max_height(200.)
+                    .show(ui, |ui| {
+                        for item in &e.sac {
+                            let nom = self.espace.catalogue.nom_objet(item.id);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format!("{nom} (#{}) · ×{}", item.id, item.quantite));
+                                if item.quantite > 0 && ui.small_button("-").clicked() {
+                                    if let Ok(m) = compagnon::modifier_sac_mylab(
+                                        &self.machine.bus.flash.data,
+                                        item.slot,
+                                        item.quantite - 1,
+                                    ) {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                }
+                                if item.quantite < 10 && ui.small_button("+").clicked() {
+                                    if let Ok(m) = compagnon::modifier_sac_mylab(
+                                        &self.machine.bus.flash.data,
+                                        item.slot,
+                                        item.quantite + 1,
+                                    ) {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                }
+                            });
+                        }
+                    });
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(self.i18n.t("bonus.bag_add_title")).strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.espace.filtre_objets)
+                    .hint_text(self.i18n.t("bonus.bag_search"))
+                    .desired_width(220.),
+            );
+            let q = self.espace.filtre_objets.trim().to_lowercase();
+            let correspondances: Vec<(u16, String)> = self
+                .espace
+                .catalogue
+                .objets
+                .iter()
+                .filter(|o| {
+                    !o.decoration
+                        && (q.is_empty()
+                            || o.nom.to_lowercase().contains(&q)
+                            || o.id.to_string().contains(&q))
+                })
+                .take(40)
+                .map(|o| (o.id, o.nom.clone()))
+                .collect();
+            egui::ScrollArea::vertical()
+                .id_salt("cat-mylab")
+                .max_height(180.)
+                .show(ui, |ui| {
+                    for (id, nom) in correspondances {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{nom} (#{id})"));
+                            if ui.small_button(format!("+1 {}", self.i18n.t("bonus.bag_add"))).clicked() {
+                                match compagnon::ajouter_objet_mylab(
+                                    &self.machine.bus.flash.data,
+                                    id,
+                                    1,
+                                ) {
+                                    Ok(m) => {
+                                        let msg = self.i18n.t("bonus.bag_updated");
+                                        self.appliquer_modif_compagnon(m, msg, false);
+                                    }
+                                    Err(err) => self.espace.erreur = Some(err),
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+    }
+
+    fn carte_tresors_mylab(&mut self, ui: &mut egui::Ui, etat: Option<&EtatMyLab>) {
+        carte(ui, |ui| {
+            let Some(e) = etat else {
+                titre(ui, self.i18n.t("bonus.tab_missions"));
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            let done = (e.tresors & ((1u32 << 30) - 1)).count_ones();
+            ui.horizontal_wrapped(|ui| {
+                titre(
+                    ui,
+                    self.i18n
+                        .t_args("bonus.mylab_treasures", &[("done", &done.to_string())]),
+                );
+                if done < 30 && ui.button(self.i18n.t("bonus.mylab_treasures_all")).clicked() {
+                    match compagnon::modifier_tresor_mylab(&self.machine.bus.flash.data, None, true)
+                    {
+                        Ok(m) => {
+                            let msg = self.i18n.t("bonus.edited");
+                            self.appliquer_modif_compagnon(m, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                titre(
+                    ui,
+                    self.i18n.t_args(
+                        "bonus.mylab_book",
+                        &[("done", &e.tama_file_debloques.to_string())],
+                    ),
+                );
+                if e.tama_file_debloques < 157
+                    && ui.button(self.i18n.t("bonus.mylab_book_all")).clicked()
+                {
+                    match compagnon::debloquer_tama_file_mylab(&self.machine.bus.flash.data) {
+                        Ok(m) => {
+                            let msg = self.i18n.t("bonus.edited");
+                            self.appliquer_modif_compagnon(m, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            });
+        });
+    }
+
+    fn carte_horloge_mylab(&mut self, ui: &mut egui::Ui, etat: Option<&EtatMyLab>) {
+        carte(ui, |ui| {
+            titre(ui, self.i18n.t("bonus.clock_title"));
+            info(ui, self.i18n.t("bonus.clock_desc"));
+            let Some(h) = etat.and_then(|e| e.horloge) else {
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            badge(
+                ui,
+                self.i18n
+                    .t_args("bonus.clock_now", &[("date", &format_horloge(h))]),
+            );
+            let mut delta: Option<i64> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (lbl, sec) in [
+                    ("-6 h", -6 * 3600),
+                    ("-1 h", -3600),
+                    ("+1 h", 3600),
+                    ("+6 h", 6 * 3600),
+                ] {
+                    if ui.button(lbl).clicked() {
+                        delta = Some(sec);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(self.i18n.t("bonus.clock_morning")).clicked() {
+                    delta = Some(delta_vers_heure(h, 9));
+                }
+                if ui.button(self.i18n.t("bonus.clock_noon")).clicked() {
+                    delta = Some(delta_vers_heure(h, 12));
+                }
+                if ui.button(self.i18n.t("bonus.clock_evening")).clicked() {
+                    delta = Some(delta_vers_heure(h, 20));
+                }
+            });
+            if let Some(d) = delta.filter(|&d| d != 0) {
+                match compagnon::decaler_horloge_mylab(&self.machine.bus.flash.data, d) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.clock_done");
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
             }
         });
     }

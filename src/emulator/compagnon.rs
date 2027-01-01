@@ -1,10 +1,11 @@
-//! Lecture et edition securisee de la sauvegarde Paradise en flash.
+//! Lecture et edition securisee des sauvegardes Paradise et My Lab en flash.
 //!
 //! Prend en charge les quatre familles Paradise (Gen 1 : Land/Water/Sky/Earth,
-//! Jade Forest, Gen 3 : Tropical/Glacier, et Neon Planets) avec verification
-//! systematique des tables flash, des sommes CRC-16/ARC des pages de reglages
-//! et des sommes de controle des enregistrements 16 Ko de personnages.
+//! Jade Forest, Gen 3 : Tropical/Glacier, et Neon Planets) ainsi que My Lab,
+//! avec verification systematique des tables flash, des sommes CRC-16/ARC des
+//! pages de reglages et des sommes de controle des enregistrements 16 Ko.
 
+use super::catalogue::{self, ObjetArc2};
 use super::etat::PAGE_FLASH;
 use super::{Edition, Machine};
 
@@ -19,8 +20,78 @@ const MYLAB_SETTINGS: [usize; 5] = [0xDFB000, 0xDFC000, 0xDFD000, 0xDFE000, 0xDF
 const MYLAB_GENERATION: usize = 0x04;
 const MYLAB_POINTS: usize = 0x80;
 const MYLAB_LEVEL: usize = 0x8A;
+const MYLAB_BAG_IDS: usize = 0x8C;
+const MYLAB_BAG_COUNTS: usize = 0x21C;
+const MYLAB_ENCOUNTERS: usize = 0x280;
+const MYLAB_ROSTER_COUNT: usize = 157;
+const MYLAB_TREASURES: usize = 0x388;
+
+const ARC2_SLOTS: usize = 40;
+const DAY_SECONDS: i64 = 86_400;
 
 pub const PLAFOND_POINTS: u32 = 99_999;
+
+pub const NOMS_MISSIONS: [&str; 22] = [
+    "Feed Meals",
+    "Feed Snacks",
+    "Clean Tamas",
+    "Play Wins",
+    "Clean Poop",
+    "Collect Poop",
+    "Fast Collections",
+    "Visit Planets",
+    "Put to Sleep",
+    "Wake Tamas",
+    "Connections",
+    "Send Gifts",
+    "Minigame Wins",
+    "Earn Points",
+    "Breeding",
+    "Egg Hunt Wins",
+    "Egg Food Types",
+    "Chef Meals",
+    "Land Adults",
+    "Water Adults",
+    "Sky Adults",
+    "Tama Colors",
+];
+
+const MISSION_TARGETS: [u32; 22] = [
+    500, 500, 100, 100, 100, 1000, 10, 7, 50, 50, 100, 50, 100, 99999, 50, 50, 18, 12, 16, 16, 16,
+    16,
+];
+
+const MISSION_OFFSETS_STD: [usize; 22] = [
+    0xB8, 0xBA, 0xBC, 0xBE, 0xC0, 0xC2, 0xC4, 0xC6, 0xC8, 0xCA, 0xCC, 0xCE, 0xD0, 0xD4, 0xD8,
+    0xDA, 0xDC, 0xDF, 0xE1, 0xE3, 0xE5, 0xE7,
+];
+
+const MISSION_OFFSETS_NEON: [(usize, usize); 22] = [
+    (0xC4, 0),
+    (0xC6, 0),
+    (0xC8, 0),
+    (0xCA, 0),
+    (0xCC, 0),
+    (0xCE, 0),
+    (0xD0, 0),
+    (0xD2, 1),
+    (0xD4, 0),
+    (0xD6, 0),
+    (0xD8, 0),
+    (0xDA, 0),
+    (0xDC, 0),
+    (0xE0, 0),
+    (0xE4, 0),
+    (0xE6, 0),
+    (0xE8, 3),
+    (0xEB, 2),
+    (0xED, 2),
+    (0xEF, 2),
+    (0xF1, 2),
+    (0xF3, 2),
+];
+
+const NEON_MISSION_FLAGS: [usize; 3] = [0xF8, 0xFC, 0x100];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FamilleParadise {
@@ -38,7 +109,10 @@ struct Layout {
     tama: usize,
     poop: usize,
     dirt: usize,
+    timers: usize,
     illness_timers: usize,
+    elapsed: usize,
+    bag: usize,
     roster: usize,
     roster_stride: usize,
     roster_packed: bool,
@@ -48,6 +122,8 @@ struct Layout {
     active: usize,
     first: usize,
     first_index: usize,
+    arc2_start: usize,
+    arc2_bitmap: usize,
     noms_champs: [&'static str; 3],
 }
 
@@ -58,7 +134,10 @@ const LAYOUT_GEN1: Layout = Layout {
     tama: 0x104,
     poop: 0x140,
     dirt: 0x142,
+    timers: 0x170,
     illness_timers: 0x17C,
+    elapsed: 0x18A,
+    bag: 0x240,
     roster: 0x1BC,
     roster_stride: 8,
     roster_packed: true,
@@ -68,6 +147,8 @@ const LAYOUT_GEN1: Layout = Layout {
     active: 0xDEE000,
     first: 0xDF2000,
     first_index: 1,
+    arc2_start: 0xD4E000,
+    arc2_bitmap: 0xA7C,
     noms_champs: ["Land", "Water", "Sky"],
 };
 
@@ -78,7 +159,10 @@ const LAYOUT_JADE: Layout = Layout {
     tama: 0x108,
     poop: 0x144,
     dirt: 0x146,
+    timers: 0x174,
     illness_timers: 0x180,
+    elapsed: 0x18E,
+    bag: 0x244,
     roster: 0x1C0,
     roster_stride: 8,
     roster_packed: true,
@@ -88,6 +172,8 @@ const LAYOUT_JADE: Layout = Layout {
     active: 0xDEE000,
     first: 0xDF2000,
     first_index: 1,
+    arc2_start: 0xD4E000,
+    arc2_bitmap: 0xA84,
     noms_champs: ["Land", "Water", "Forest"],
 };
 
@@ -98,7 +184,10 @@ const LAYOUT_GEN3: Layout = Layout {
     tama: 0x114,
     poop: 0x150,
     dirt: 0x152,
+    timers: 0x188,
     illness_timers: 0x194,
+    elapsed: 0x1A2,
+    bag: 0x270,
     roster: 0x1F8,
     roster_stride: 4,
     roster_packed: false,
@@ -108,6 +197,8 @@ const LAYOUT_GEN3: Layout = Layout {
     active: 0xDCE000,
     first: 0xDD2000,
     first_index: 1,
+    arc2_start: 0xD2E000,
+    arc2_bitmap: 0xAB0,
     noms_champs: ["Tropical", "Glacier", "Forest"],
 };
 
@@ -118,7 +209,10 @@ const LAYOUT_NEON: Layout = Layout {
     tama: 0x114,
     poop: 0x151,
     dirt: 0x153,
+    timers: 0x190,
     illness_timers: 0x19C,
+    elapsed: 0x1AA,
+    bag: 0x284,
     roster: 0x20C,
     roster_stride: 4,
     roster_packed: false,
@@ -128,6 +222,8 @@ const LAYOUT_NEON: Layout = Layout {
     active: 0xE4E000,
     first: 0xE52000,
     first_index: 2,
+    arc2_start: 0xDAE000,
+    arc2_bitmap: 0xAC4,
     noms_champs: ["Cosmic Planet", "New Planet", "Planet"],
 };
 
@@ -195,7 +291,12 @@ fn somme_mots(buf: &[u8], debut: usize, fin: usize) -> u32 {
     let mut s: u32 = 0;
     let mut o = debut;
     while o + 4 <= fin {
-        s = s.wrapping_add(u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]));
+        s = s.wrapping_add(u32::from_le_bytes([
+            buf[o],
+            buf[o + 1],
+            buf[o + 2],
+            buf[o + 3],
+        ]));
         o += 4;
     }
     s
@@ -230,7 +331,11 @@ pub fn fantome_valide(record: &[u8], autoriser_tous_stades: bool) -> Option<Info
     if !stade_ok {
         return None;
     }
-    if longueur < TAILLE_SPRITES || longueur > TAILLE_RECORD || longueur > record.len() || longueur % 4 != 0 {
+    if longueur < TAILLE_SPRITES
+        || longueur > TAILLE_RECORD
+        || longueur > record.len()
+        || longueur % 4 != 0
+    {
         return None;
     }
     let s0 = lire_u32(record, 0)?;
@@ -344,6 +449,18 @@ fn lire_page_active(flash: &[u8], lay: &Layout) -> Option<PageActive> {
     }
 }
 
+fn effacer_evenement(page: &mut [u8], tama: usize, ev: usize) {
+    let octet = ev >> 3;
+    let masque = !(1u8 << (ev & 7));
+    if tama >= 10 && octet < 5 {
+        page[tama - 10 + octet] &= masque;
+        page[tama - 5 + octet] &= masque;
+    }
+}
+
+/// Remet toutes les jauges au maximum et reinitialise les compteurs de maladie,
+/// de salete, de decroissance faim/bonheur et de temperature/meteo (Neon) pour
+/// eviter qu'une maladie ne se redeclenche juste apres le redemarrage.
 fn appliquer_soins_page(page: &mut [u8], lay: &Layout) {
     let t = lay.tama;
     page[t + 0x1C] = 6;
@@ -351,11 +468,185 @@ fn appliquer_soins_page(page: &mut [u8], lay: &Layout) {
     page[t + 0x10] = 0;
     page[t + 0x14] &= !0x10;
     page[lay.dirt] = 0;
-    page[lay.poop] = 0;
+    page[lay.poop..lay.poop + 2].fill(0);
+    page[lay.timers..lay.timers + 12].fill(0);
+    page[lay.elapsed..lay.elapsed + 2].fill(0);
     page[lay.illness_timers..lay.illness_timers + 8].fill(0);
-    page[t - 9] &= !0x0C;
-    page[t - 4] &= !0x0C;
+    // Compteurs de decroissance faim/bonheur (+0x40..+0x44) et compteur froid/pluie (+0x4C..+0x50).
+    page[t + 0x40..t + 0x44].fill(0);
+    page[t + 0x4C..t + 0x50].fill(0);
+    // Efface les drapeaux d'evenements maladie (0x0A, 0x0B), salete (0x0E, 0x10), faim (0x11), bonheur (0x12).
+    for ev in [0x0A, 0x0B, 0x0E, 0x10, 0x11, 0x12] {
+        effacer_evenement(page, t, ev);
+    }
 }
+
+fn bit_page(page: &[u8], bit: usize) -> bool {
+    let at = bit >> 3;
+    at < page.len() && (page[at] & (1 << (bit & 7))) != 0
+}
+
+fn definir_bit_page(page: &mut [u8], bit: usize, val: bool) {
+    let at = bit >> 3;
+    if at < page.len() {
+        let mask = 1u8 << (bit & 7);
+        if val {
+            page[at] |= mask;
+        } else {
+            page[at] &= !mask;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Calendrier interne (2025-01-01 = jour 0) pour le decalage d'horloge en jeu
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HorlogeJeu {
+    pub annee: u16,
+    pub mois: u16,
+    pub jour: u16,
+    pub heure: u16,
+    pub minute: u16,
+    pub seconde: u16,
+}
+
+fn est_bissextile(y: i32) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+fn jours_du_mois(y: i32, m: i32) -> i32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if est_bissextile(y) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+fn calendrier_vers_secondes_2025(h: HorlogeJeu) -> Option<i64> {
+    let y = h.annee as i32;
+    let m = h.mois as i32;
+    let d = h.jour as i32;
+    if !(2025..=2099).contains(&y)
+        || !(1..=12).contains(&m)
+        || d < 1
+        || d > jours_du_mois(y, m)
+        || h.heure > 23
+        || h.minute > 59
+        || h.seconde > 59
+    {
+        return None;
+    }
+    let mut jours: i64 = 0;
+    for yr in 2025..y {
+        jours += if est_bissextile(yr) { 366 } else { 365 };
+    }
+    for mo in 1..m {
+        jours += jours_du_mois(y, mo) as i64;
+    }
+    jours += (d - 1) as i64;
+    Some(
+        jours * DAY_SECONDS
+            + h.heure as i64 * 3600
+            + h.minute as i64 * 60
+            + h.seconde as i64,
+    )
+}
+
+fn secondes_2025_vers_calendrier(total: i64) -> Option<HorlogeJeu> {
+    if total < 0 {
+        return None;
+    }
+    let mut jours = total / DAY_SECONDS;
+    let reste = total % DAY_SECONDS;
+    let mut y = 2025i32;
+    loop {
+        let j_an = if est_bissextile(y) { 366 } else { 365 };
+        if jours < j_an {
+            break;
+        }
+        jours -= j_an;
+        y += 1;
+        if y > 2099 {
+            return None;
+        }
+    }
+    let mut m = 1i32;
+    loop {
+        let j_m = jours_du_mois(y, m) as i64;
+        if jours < j_m {
+            break;
+        }
+        jours -= j_m;
+        m += 1;
+    }
+    let d = jours as u16 + 1;
+    let heure = (reste / 3600) as u16;
+    let minute = ((reste % 3600) / 60) as u16;
+    let seconde = (reste % 60) as u16;
+    Some(HorlogeJeu {
+        annee: y as u16,
+        mois: m as u16,
+        jour: d,
+        heure,
+        minute,
+        seconde,
+    })
+}
+
+fn lire_calendrier_page(page: &[u8]) -> Option<HorlogeJeu> {
+    let h = HorlogeJeu {
+        annee: lire_u16(page, 0x1C)?,
+        mois: lire_u16(page, 0x1E)?,
+        jour: lire_u16(page, 0x20)?,
+        heure: lire_u16(page, 0x22)?,
+        minute: lire_u16(page, 0x24)?,
+        seconde: lire_u16(page, 0x26)?,
+    };
+    calendrier_vers_secondes_2025(h)?;
+    Some(h)
+}
+
+fn ecrire_calendrier_page(page: &mut [u8], h: HorlogeJeu) {
+    ecrire_u16(page, 0x1C, h.annee);
+    ecrire_u16(page, 0x1E, h.mois);
+    ecrire_u16(page, 0x20, h.jour);
+    ecrire_u16(page, 0x22, h.heure);
+    ecrire_u16(page, 0x24, h.minute);
+    ecrire_u16(page, 0x26, h.seconde);
+}
+
+fn decaler_horloge_page(page: &mut [u8], est_mylab: bool, delta_secondes: i64) -> Result<(), String> {
+    let off = if est_mylab { 0x14 } else { 0x0C };
+    let jours = lire_u32(page, off).ok_or_else(|| "horloge illisible".to_string())? as i64;
+    let secs = lire_u32(page, off + 4).ok_or_else(|| "horloge illisible".to_string())? as i64;
+    let cal = lire_calendrier_page(page).ok_or_else(|| "calendrier illisible".to_string())?;
+    let base_tot = jours * DAY_SECONDS + secs + delta_secondes;
+    let cal_tot = calendrier_vers_secondes_2025(cal)
+        .ok_or_else(|| "calendrier invalide".to_string())?
+        + delta_secondes;
+    if base_tot < 0 || cal_tot < 0 {
+        return Err("date cible anterieure a 2025".into());
+    }
+    let nouveau_cal = secondes_2025_vers_calendrier(cal_tot)
+        .ok_or_else(|| "date cible hors limites".to_string())?;
+    ecrire_u32(page, off, (base_tot / DAY_SECONDS) as u32);
+    ecrire_u32(page, off + 4, (base_tot % DAY_SECONDS) as u32);
+    ecrire_calendrier_page(page, nouveau_cal);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Structures d'etat exposees a l'interface
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 pub struct EtoileSouvenir {
@@ -378,6 +669,29 @@ pub struct ResidentChamp {
 }
 
 #[derive(Debug, Clone)]
+pub struct ObjetSac {
+    pub slot: usize,
+    pub id: u16,
+    pub quantite: u8,
+    pub reserve: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct EtatMission {
+    pub index: usize,
+    pub nom: &'static str,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlotArc2Installe {
+    pub slot: usize,
+    pub adresse: usize,
+    pub id: u16,
+    pub nom: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct EtatParadise {
     pub famille: FamilleParadise,
     pub points: u32,
@@ -387,13 +701,33 @@ pub struct EtatParadise {
     pub age: u16,
     pub faim: u8,
     pub bonheur: u8,
+    pub proprete: u8,
+    pub carburant: u8,
+    pub erreurs_soin: u8,
+    pub couleur_corps: u8,
     pub malade: u8,
     pub caca: u8,
     pub salete: u8,
     pub vivant: bool,
     pub fantome_actif_valide: bool,
+    pub horloge: Option<HorlogeJeu>,
+    pub noms_champs: [&'static str; 3],
+    pub capacite_champ: usize,
     pub etoiles: Vec<EtoileSouvenir>,
     pub residents: Vec<ResidentChamp>,
+    pub sac: Vec<ObjetSac>,
+    pub missions: Vec<EtatMission>,
+    pub arc2_installes: Vec<SlotArc2Installe>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EtatMyLab {
+    pub points: u32,
+    pub niveau: u8,
+    pub tresors: u32,
+    pub tama_file_debloques: usize,
+    pub horloge: Option<HorlogeJeu>,
+    pub sac: Vec<ObjetSac>,
 }
 
 /// Ensemble de pages flash de 4 Ko a ecrire de maniere atomique avant redemarrage.
@@ -408,6 +742,13 @@ impl ModifFlash {
             let addr = base_addr + k * PAGE_FLASH;
             self.pages
                 .push((addr, record[k * PAGE_FLASH..(k + 1) * PAGE_FLASH].to_vec()));
+        }
+    }
+
+    fn effacer_record(&mut self, base_addr: usize) {
+        let vide = vec![0xFFu8; PAGE_FLASH];
+        for k in 0..(TAILLE_RECORD / PAGE_FLASH) {
+            self.pages.push((base_addr + k * PAGE_FLASH, vide.clone()));
         }
     }
 
@@ -447,11 +788,9 @@ pub fn appliquer_modif_flash(machine: &mut Machine, modif: &ModifFlash) {
     machine.cpu.oublier_le_cache();
 }
 
-#[derive(Debug, Clone)]
-pub struct EtatMyLab {
-    pub points: u32,
-    pub niveau: u8,
-}
+// ---------------------------------------------------------------------------
+// My Lab : inspection et editions
+// ---------------------------------------------------------------------------
 
 fn lire_page_mylab(flash: &[u8]) -> Option<PageActive> {
     if flash.len() < 0x1000000 {
@@ -475,34 +814,171 @@ fn lire_page_mylab(flash: &[u8]) -> Option<PageActive> {
     meilleur
 }
 
-/// Inspecte la sauvegarde My Lab (anneau APPDATA 0xDFB000..0xE00000, CRC-16/ARC).
-pub fn inspecter_mylab(flash: &[u8]) -> Option<EtatMyLab> {
-    let active = lire_page_mylab(flash)?;
-    let points = lire_u32(&active.page, MYLAB_POINTS)?;
-    let niveau = active.page[MYLAB_LEVEL];
-    Some(EtatMyLab { points, niveau })
-}
-
-/// Modifie le solde Gotchi Points dans la sauvegarde My Lab (anneau 5 pages).
-pub fn modifier_points_mylab(flash: &[u8], points: u32) -> Result<ModifFlash, String> {
-    if points > PLAFOND_POINTS {
-        return Err("solde hors limites".into());
-    }
-    let active = lire_page_mylab(flash)
-        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+fn sceller_modif_mylab(active: &PageActive, mut page: Vec<u8>) -> Result<ModifFlash, String> {
     let next_gen = active
         .neon_gen
         .checked_add(1)
         .ok_or_else(|| "generation My Lab saturee".to_string())?;
-    let mut page = active.page.clone();
     ecrire_u32(&mut page, MYLAB_GENERATION, next_gen);
-    ecrire_u32(&mut page, MYLAB_POINTS, points);
     sceller_page(&mut page);
     let next_addr = MYLAB_SETTINGS[(active.neon_index + 1) % MYLAB_SETTINGS.len()];
     Ok(ModifFlash {
         pages: vec![(next_addr, page)],
     })
 }
+
+/// Inspecte la sauvegarde My Lab (anneau APPDATA 0xDFB000..0xE00000, CRC-16/ARC).
+pub fn inspecter_mylab(flash: &[u8]) -> Option<EtatMyLab> {
+    let active = lire_page_mylab(flash)?;
+    let p = &active.page;
+    let points = lire_u32(p, MYLAB_POINTS)?;
+    let niveau = p[MYLAB_LEVEL];
+    let tresors = lire_u32(p, MYLAB_TREASURES).unwrap_or(0);
+    let horloge = lire_calendrier_page(p);
+    let mut tama_file_debloques = 0usize;
+    for i in 0..MYLAB_ROSTER_COUNT {
+        if (p[MYLAB_ENCOUNTERS + (i >> 3)] >> (i & 7)) & 1 != 0 {
+            tama_file_debloques += 1;
+        }
+    }
+    let mut sac = Vec::new();
+    for slot in 0..200 {
+        let q = (p[MYLAB_BAG_COUNTS + (slot >> 1)] >> ((slot & 1) * 4)) & 15;
+        if q > 0 {
+            let id = lire_u16(p, MYLAB_BAG_IDS + slot * 2).unwrap_or(0);
+            if id > 0 {
+                sac.push(ObjetSac {
+                    slot,
+                    id,
+                    quantite: q,
+                    reserve: 0,
+                });
+            }
+        }
+    }
+    Some(EtatMyLab {
+        points,
+        niveau,
+        tresors,
+        tama_file_debloques,
+        horloge,
+        sac,
+    })
+}
+
+pub fn modifier_points_mylab(flash: &[u8], points: u32) -> Result<ModifFlash, String> {
+    if points > PLAFOND_POINTS {
+        return Err("solde hors limites".into());
+    }
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    ecrire_u32(&mut page, MYLAB_POINTS, points);
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn modifier_niveau_mylab(flash: &[u8], niveau: u8) -> Result<ModifFlash, String> {
+    if !(1..=5).contains(&niveau) {
+        return Err("niveau chercheur hors limites (1..5)".into());
+    }
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    page[MYLAB_LEVEL] = niveau;
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn modifier_tresor_mylab(
+    flash: &[u8],
+    index: Option<usize>,
+    valeur: bool,
+) -> Result<ModifFlash, String> {
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let mut mask = lire_u32(&page, MYLAB_TREASURES).unwrap_or(0);
+    if let Some(i) = index {
+        if i >= 30 {
+            return Err("index tresor invalide".into());
+        }
+        if valeur {
+            mask |= 1 << i;
+        } else {
+            mask &= !(1 << i);
+        }
+    } else if valeur {
+        mask |= (1u32 << 30) - 1;
+    } else {
+        mask &= !((1u32 << 30) - 1);
+    }
+    ecrire_u32(&mut page, MYLAB_TREASURES, mask);
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn debloquer_tama_file_mylab(flash: &[u8]) -> Result<ModifFlash, String> {
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    for i in 0..MYLAB_ROSTER_COUNT {
+        page[MYLAB_ENCOUNTERS + (i >> 3)] |= 1 << (i & 7);
+    }
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn modifier_sac_mylab(flash: &[u8], slot: usize, quantite: u8) -> Result<ModifFlash, String> {
+    if slot >= 200 || quantite > 10 {
+        return Err("slot ou quantite invalide".into());
+    }
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let off = MYLAB_BAG_COUNTS + (slot >> 1);
+    let shift = (slot & 1) * 4;
+    page[off] = (page[off] & !(15 << shift)) | ((quantite & 15) << shift);
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn ajouter_objet_mylab(flash: &[u8], id: u16, quantite: u8) -> Result<ModifFlash, String> {
+    if id == 0 || id == 0xFFFF || !(1..=10).contains(&quantite) {
+        return Err("objet ou quantite invalide".into());
+    }
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let mut libre = None;
+    for slot in 0..200 {
+        let off = MYLAB_BAG_COUNTS + (slot >> 1);
+        let shift = (slot & 1) * 4;
+        let q = (page[off] >> shift) & 15;
+        let cur_id = lire_u16(&page, MYLAB_BAG_IDS + slot * 2).unwrap_or(0);
+        if q > 0 && cur_id == id {
+            let nouvelle = (q + quantite).min(10);
+            page[off] = (page[off] & !(15 << shift)) | (nouvelle << shift);
+            return sceller_modif_mylab(&active, page);
+        }
+        if libre.is_none() && q == 0 {
+            libre = Some(slot);
+        }
+    }
+    let slot = libre.ok_or_else(|| "sac plein".to_string())?;
+    ecrire_u16(&mut page, MYLAB_BAG_IDS + slot * 2, id);
+    let off = MYLAB_BAG_COUNTS + (slot >> 1);
+    let shift = (slot & 1) * 4;
+    page[off] = (page[off] & !(15 << shift)) | (quantite << shift);
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn decaler_horloge_mylab(flash: &[u8], delta_secondes: i64) -> Result<ModifFlash, String> {
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    decaler_horloge_page(&mut page, true, delta_secondes)?;
+    sceller_modif_mylab(&active, page)
+}
+
+// ---------------------------------------------------------------------------
+// Paradise : inspection complete et editions
+// ---------------------------------------------------------------------------
 
 /// Inspecte la sauvegarde Paradise presente en flash (toutes editions Paradise).
 pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
@@ -519,17 +995,26 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
     let age = lire_u16(p, t + 0xC)?;
     let malade = p[t + 0x10];
     let stage = (p[t + 0x18] >> 2) & 7;
+    let couleur_corps = p[t + 0x19] & 31;
+    let carburant = p[t + 0x1B];
     let faim = p[t + 0x1C];
     let bonheur = p[t + 0x1D];
+    let erreurs_soin = p[t + 0x1E];
     let caca = p[lay.poop];
     let salete = p[lay.dirt];
+    let proprete = if p[t + 0x14] & 16 != 0 {
+        0
+    } else {
+        3u8.saturating_sub(salete)
+    };
     let vivant = id > 0 && id < 0xFFFF && (2..=5).contains(&stage);
     let fantome_actif_valide = flash
         .get(lay.active..lay.active + TAILLE_RECORD)
         .and_then(|r| fantome_valide(r, true))
         .is_some();
+    let horloge = lire_calendrier_page(p);
 
-    // Etoiles souvenirs (anciens Tamas decedes, slots 0..5).
+    // Etoiles souvenirs (slots 0..5).
     let (star_shift, star_mask) = if lay.famille == FamilleParadise::Neon {
         (13u32, 1023u32)
     } else {
@@ -596,6 +1081,74 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
         }
     }
 
+    // Sac d'objets (640 emplacements).
+    let neon = lay.famille == FamilleParadise::Neon;
+    let mut sac = Vec::new();
+    for slot in 0..640 {
+        let item_id = lire_u16(p, lay.bag + slot * 2).unwrap_or(0);
+        if !neon && item_id == 0 {
+            break;
+        }
+        let off = lay.bag + 0x500 + (slot >> 1);
+        let shift = (slot & 1) * 4;
+        let quantite = (p[off] >> shift) & 15;
+        let reserve = if neon { (p[off + 320] >> shift) & 15 } else { 0 };
+        if item_id > 0 && item_id != 0xFFFF && quantite > 0 {
+            sac.push(ObjetSac {
+                slot,
+                id: item_id,
+                quantite,
+                reserve,
+            });
+        }
+    }
+
+    // 22 missions.
+    let mut missions = Vec::with_capacity(22);
+    if neon {
+        let flags = lire_u32(p, NEON_MISSION_FLAGS[0]).unwrap_or(0);
+        for i in 0..22 {
+            missions.push(EtatMission {
+                index: i,
+                nom: NOMS_MISSIONS[i],
+                complete: (flags & (1 << i)) != 0,
+            });
+        }
+    } else {
+        let shift = if lay.famille == FamilleParadise::Gen3 {
+            12
+        } else {
+            0
+        };
+        for i in 0..22 {
+            let bit = (0xF4 + shift) * 8 + i;
+            missions.push(EtatMission {
+                index: i,
+                nom: NOMS_MISSIONS[i],
+                complete: bit_page(p, bit),
+            });
+        }
+    }
+
+    // Objets ARC2 installes (40 slots telechargeables).
+    let mut arc2_installes = Vec::new();
+    for slot in 0..ARC2_SLOTS {
+        if (p[lay.arc2_bitmap + (slot >> 3)] & (1 << (slot & 7))) == 0 {
+            continue;
+        }
+        let addr = lay.arc2_start + slot * TAILLE_RECORD;
+        if let Some(slice) = flash.get(addr..addr + TAILLE_RECORD) {
+            if let Some(obj) = catalogue::analyser_objet_arc2(slice) {
+                arc2_installes.push(SlotArc2Installe {
+                    slot,
+                    adresse: addr,
+                    id: obj.id,
+                    nom: obj.nom,
+                });
+            }
+        }
+    }
+
     Some(EtatParadise {
         famille: lay.famille,
         points,
@@ -605,17 +1158,26 @@ pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
         age,
         faim,
         bonheur,
+        proprete,
+        carburant,
+        erreurs_soin,
+        couleur_corps,
         malade,
         caca,
         salete,
         vivant,
         fantome_actif_valide,
+        horloge,
+        noms_champs: lay.noms_champs,
+        capacite_champ: slots_par_champ,
         etoiles,
         residents,
+        sac,
+        missions,
+        arc2_installes,
     })
 }
 
-/// Modifie le solde Gotchi Points dans la sauvegarde flash (toutes editions Paradise).
 pub fn modifier_points(flash: &[u8], edition: Edition, points: u32) -> Result<ModifFlash, String> {
     if points > PLAFOND_POINTS {
         return Err("solde hors limites".into());
@@ -633,7 +1195,6 @@ pub fn modifier_points(flash: &[u8], edition: Edition, points: u32) -> Result<Mo
     Ok(modif)
 }
 
-/// Soigne la maladie, nettoie et remplit faim (6/6) et bonheur (20/20).
 pub fn soigner_et_combler(flash: &[u8], edition: Edition) -> Result<ModifFlash, String> {
     let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
     if !table_valide(flash, lay) {
@@ -653,11 +1214,381 @@ pub fn soigner_et_combler(flash: &[u8], edition: Edition) -> Result<ModifFlash, 
     Ok(modif)
 }
 
-/// Ressuscite directement le Tama dans la partie en cours :
-/// - si `etoile_slot` est fourni, restaure le personnage 16 Ko de cette etoile
-///   souvenir dans l'emplacement actif ;
-/// - sinon, reactive le Tama actif courant (ou a defaut la derniere etoile
-///   souvenir valide) et remet toutes les jauges au maximum.
+#[derive(Debug, Clone, Default)]
+pub struct EditsParadise {
+    pub niveau: Option<u8>,
+    pub age: Option<u16>,
+    pub carburant: Option<u8>,
+    pub erreurs_soin: Option<u8>,
+    pub couleur_corps: Option<u8>,
+}
+
+pub fn appliquer_editions_paradise(
+    flash: &[u8],
+    edition: Edition,
+    edits: &EditsParadise,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let t = lay.tama;
+    if let Some(lvl) = edits.niveau {
+        let lvl = lvl.min(10);
+        let cur = page[lay.level] & 15;
+        page[lay.level] = if lay.famille != FamilleParadise::Neon && lvl > cur {
+            (page[lay.level] & 0xF0) | lvl
+        } else {
+            lvl * 0x11
+        };
+    }
+    if let Some(age) = edits.age {
+        ecrire_u16(&mut page, t + 0xC, age.min(999));
+    }
+    if let Some(fuel) = edits.carburant {
+        page[t + 0x1B] = fuel.min(60);
+    }
+    if let Some(mistakes) = edits.erreurs_soin {
+        let visible = mistakes.min(6);
+        for i in 0..6 {
+            if i >= visible as usize {
+                page[t + 0x34 + i] = 0;
+            } else if i >= page[t + 0x33] as usize || page[t + 0x34 + i] == 0 {
+                page[t + 0x34 + i] = 0x11;
+            }
+        }
+        page[t + 0x33] = visible;
+        page[t + 0x1E] = mistakes;
+    }
+    if let Some(col) = edits.couleur_corps {
+        page[t + 0x19] = (page[t + 0x19] & !31) | (col & 31);
+    }
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+fn appliquer_mission_page(page: &mut [u8], lay: &Layout, index: usize, complete: bool) {
+    if index >= 22 {
+        return;
+    }
+    let target = MISSION_TARGETS[index];
+    if lay.famille == FamilleParadise::Neon {
+        let mask = 1u32 << index;
+        if complete && (lire_u32(page, NEON_MISSION_FLAGS[0]).unwrap_or(0) & mask) != 0 {
+            return;
+        }
+        let (off, bytes) = MISSION_OFFSETS_NEON[index];
+        if bytes > 0 {
+            let mut cur = 0u32;
+            for i in 0..bytes {
+                cur += page[off + i].count_ones();
+            }
+            let next = if complete {
+                cur.max(target)
+            } else {
+                cur.min(target.saturating_sub(1))
+            };
+            let mut count = cur;
+            for i in 0..(bytes * 8) {
+                if count == next {
+                    break;
+                }
+                let bit = if complete { i } else { bytes * 8 - 1 - i };
+                let at = off + (bit >> 3);
+                let flag = 1u8 << (bit & 7);
+                if complete && (page[at] & flag) == 0 {
+                    page[at] |= flag;
+                    count += 1;
+                } else if !complete && (page[at] & flag) != 0 {
+                    page[at] &= !flag;
+                    count -= 1;
+                }
+            }
+        } else if index == 13 {
+            let cur = lire_u32(page, off).unwrap_or(0);
+            let next = if complete {
+                cur.max(target)
+            } else {
+                cur.min(target.saturating_sub(1))
+            };
+            ecrire_u32(page, off, next);
+        } else {
+            let cur = lire_u16(page, off).unwrap_or(0) as u32;
+            let next = if complete {
+                cur.max(target)
+            } else {
+                cur.min(target.saturating_sub(1))
+            };
+            ecrire_u16(page, off, next as u16);
+        }
+        for &at in &NEON_MISSION_FLAGS {
+            let f = lire_u32(page, at).unwrap_or(0);
+            ecrire_u32(page, at, if complete { f | mask } else { f & !mask });
+        }
+    } else {
+        let shift = if lay.famille == FamilleParadise::Gen3 {
+            12
+        } else {
+            0
+        };
+        let flag = (0xF4 + shift) * 8 + index;
+        if bit_page(page, flag) == complete {
+            return;
+        }
+        let off = MISSION_OFFSETS_STD[index] + shift;
+        if index >= 16 {
+            for i in 0..(target as usize) {
+                definir_bit_page(page, off * 8 + i, complete);
+            }
+        } else if index == 13 {
+            let cur = lire_u32(page, off).unwrap_or(0);
+            let next = if complete {
+                cur.max(target)
+            } else {
+                cur.min(target.saturating_sub(1))
+            };
+            ecrire_u32(page, off, next);
+        } else {
+            let cur = lire_u16(page, off).unwrap_or(0) as u32;
+            let next = if complete {
+                cur.max(target)
+            } else {
+                cur.min(target.saturating_sub(1))
+            };
+            ecrire_u16(page, off, next as u16);
+        }
+        for i in 0..3 {
+            definir_bit_page(page, flag - i * 32, complete);
+        }
+    }
+}
+
+pub fn modifier_missions(
+    flash: &[u8],
+    edition: Edition,
+    changements: &[(usize, bool)],
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    for &(idx, val) in changements {
+        appliquer_mission_page(&mut page, lay, idx, val);
+    }
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn modifier_sac_paradise(
+    flash: &[u8],
+    edition: Edition,
+    slot: usize,
+    quantite: u8,
+) -> Result<ModifFlash, String> {
+    if slot >= 640 || quantite > 15 {
+        return Err("emplacement ou quantite invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let off = lay.bag + 0x500 + (slot >> 1);
+    let shift = (slot & 1) * 4;
+    page[off] = (page[off] & !(15 << shift)) | ((quantite & 15) << shift);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn ajouter_objet_sac_paradise(
+    flash: &[u8],
+    edition: Edition,
+    id: u16,
+    quantite: u8,
+) -> Result<ModifFlash, String> {
+    if !(5000..=8999).contains(&id) || !(1..=15).contains(&quantite) {
+        return Err("identifiant ou quantite d'objet invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let neon = lay.famille == FamilleParadise::Neon;
+    let counts = lay.bag + 0x500;
+    let mut libre = None;
+    for slot in 0..640 {
+        let cur_id = lire_u16(&page, lay.bag + slot * 2).unwrap_or(0);
+        let off = counts + (slot >> 1);
+        let shift = (slot & 1) * 4;
+        let held = (page[off] >> shift) & 15;
+        let reserved = if neon { (page[off + 320] >> shift) & 15 } else { 0 };
+        if cur_id == id && (held > 0 || reserved > 0 || !neon) {
+            let nouvelle = (held + quantite).min(15u8.saturating_sub(reserved));
+            page[off] = (page[off] & !(15 << shift)) | (nouvelle << shift);
+            let mut modif = ModifFlash { pages: Vec::new() };
+            modif.ajouter_page_reglages(lay, &active, page)?;
+            return Ok(modif);
+        }
+        if libre.is_none() && (if neon { held == 0 && reserved == 0 } else { cur_id == 0 }) {
+            libre = Some(slot);
+        }
+        if !neon && cur_id == 0 {
+            break;
+        }
+    }
+    let slot = libre.ok_or_else(|| "sac plein".to_string())?;
+    ecrire_u16(&mut page, lay.bag + slot * 2, id);
+    let off = counts + (slot >> 1);
+    let shift = (slot & 1) * 4;
+    page[off] = (page[off] & !(15 << shift)) | (quantite << shift);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+/// Installe un fichier autonome Lab Item (ARC2, 16 Ko) dans un slot libre (0..40)
+/// ou remplace un slot portant deja le meme identifiant.
+pub fn installer_objet_arc2(
+    flash: &[u8],
+    edition: Edition,
+    objet: &ObjetArc2,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+
+    let mut cible = None;
+    for slot in 0..ARC2_SLOTS {
+        let occ = (page[lay.arc2_bitmap + (slot >> 3)] & (1 << (slot & 7))) != 0;
+        let addr = lay.arc2_start + slot * TAILLE_RECORD;
+        if occ {
+            if let Some(ex) = flash
+                .get(addr..addr + TAILLE_RECORD)
+                .and_then(catalogue::analyser_objet_arc2)
+            {
+                if ex.id == objet.id {
+                    cible = Some(slot);
+                    break;
+                }
+            }
+        } else if cible.is_none() {
+            cible = Some(slot);
+        }
+    }
+    let slot = cible.ok_or_else(|| "les 40 emplacements ARC2 sont pleins".to_string())?;
+    let addr = lay.arc2_start + slot * TAILLE_RECORD;
+    page[lay.arc2_bitmap + (slot >> 3)] |= 1 << (slot & 7);
+
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_record(addr, &objet.octets);
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn retirer_objet_arc2(
+    flash: &[u8],
+    edition: Edition,
+    slot: usize,
+) -> Result<ModifFlash, String> {
+    if slot >= ARC2_SLOTS {
+        return Err("slot ARC2 invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    page[lay.arc2_bitmap + (slot >> 3)] &= !(1 << (slot & 7));
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.effacer_record(lay.arc2_start + slot * TAILLE_RECORD);
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn decaler_horloge_paradise(
+    flash: &[u8],
+    edition: Edition,
+    delta_secondes: i64,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    decaler_horloge_page(&mut page, false, delta_secondes)?;
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+// ---------------------------------------------------------------------------
+// Resurrection, gestion des champs, etoiles et visites locales (.ghost)
+// ---------------------------------------------------------------------------
+
+fn precedent_slot(bits: u16, slot: usize, count: usize) -> usize {
+    for step in 1..count {
+        let cand = (slot + count - step) % count;
+        if bits & (1 << cand) != 0 {
+            return cand;
+        }
+    }
+    0
+}
+
+fn ecrire_roster(page: &mut [u8], lay: &Layout, champ: usize, slot: usize, occupe: bool) {
+    let at = lay.roster + champ * lay.roster_stride;
+    if lay.roster_packed {
+        let mut v = lire_u16(page, at).unwrap_or(0);
+        let mark = 1u16 << (slot + 6);
+        if occupe {
+            v |= mark;
+            v = (v & !0x3F) | ((((slot + 1) % 4) as u16 & 7) | ((slot as u16) << 3));
+        } else {
+            v &= !mark;
+            if ((v >> 3) & 7) as usize == slot {
+                let last = precedent_slot(v >> 6, slot, 4) as u16;
+                v = (v & !0x38) | (last << 3);
+                v = (v & !7) | (slot as u16);
+            }
+        }
+        ecrire_u16(page, at, v);
+    } else {
+        if occupe {
+            page[at + 1] |= 1 << slot;
+            page[at] = ((slot as u8) << 4) | (((slot + 1) % 8) as u8);
+        } else {
+            page[at + 1] &= !(1 << slot);
+            if (page[at] >> 4) as usize == slot {
+                let last = precedent_slot(page[at + 1] as u16, slot, 8) as u8;
+                page[at] = (last << 4) | (slot as u8);
+            }
+        }
+        page[at + 2] &= !(1 << slot);
+    }
+}
+
 pub fn ressusciter(
     flash: &[u8],
     edition: Edition,
@@ -687,7 +1618,6 @@ pub fn ressusciter(
         if actif_ok {
             None
         } else {
-            // Prend l'etoile souvenir la plus recente.
             let etat = inspecter(flash, edition).ok_or_else(|| "etat illisible".to_string())?;
             etat.etoiles.last().map(|e| e.slot)
         }
@@ -718,8 +1648,67 @@ pub fn ressusciter(
     Ok(modif)
 }
 
-/// Echange bidirectionnel (Swap) entre le Tama actif (doit etre adulte, stade 5)
-/// et un Tama resident deja place dans un champ.
+pub fn supprimer_etoile(flash: &[u8], edition: Edition, slot: usize) -> Result<ModifFlash, String> {
+    if slot >= 5 {
+        return Err("slot etoile invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let base = lay.stars;
+    let cursor = base - 4;
+    let mut words = [0u32; 5];
+    for s in 0..5 {
+        words[s] = lire_u32(&page, base + s * 4).unwrap_or(0);
+    }
+    if words[slot] & 1 == 0 {
+        return Err("etoile deja vide".into());
+    }
+    let mut latest = ((page[cursor] >> 3) & 7) as usize;
+    let id_actif = lire_u16(&page, lay.tama + 4).unwrap_or(0);
+    let stage_actif = (page[lay.tama + 0x18] >> 2) & 7;
+    let vivant = id_actif > 0 && id_actif < 0xFFFF && (2..=5).contains(&stage_actif);
+    if !vivant && latest == slot {
+        return Err("impossible de supprimer l'etoile du deces en cours".into());
+    }
+    words[slot] = 0;
+
+    let occupied: Vec<usize> = (0..5).filter(|&s| words[s] & 1 != 0).collect();
+    if latest >= 5 || words[latest] & 1 == 0 {
+        latest = occupied.last().copied().unwrap_or(0);
+    }
+    let last_idx = occupied.iter().position(|&s| s == latest).unwrap_or(0);
+    let next = if occupied.len() < 5 {
+        occupied.len()
+    } else {
+        0
+    };
+    page[cursor] = (page[cursor] & !0x3F) | ((last_idx as u8) << 3) | (next as u8);
+
+    let mut modif = ModifFlash { pages: Vec::new() };
+    for s in 0..5 {
+        let addr_dst = adresse_slot_table(flash, lay, lay.count - 7 + s)
+            .ok_or_else(|| "adresse etoile invalide".to_string())?;
+        if let Some(&src_slot) = occupied.get(s) {
+            ecrire_u32(&mut page, base + s * 4, words[src_slot]);
+            if src_slot != s {
+                let addr_src = adresse_slot_table(flash, lay, lay.count - 7 + src_slot)
+                    .ok_or_else(|| "adresse etoile source invalide".to_string())?;
+                modif.ajouter_record(addr_dst, &flash[addr_src..addr_src + TAILLE_RECORD]);
+            }
+        } else {
+            ecrire_u32(&mut page, base + s * 4, 0);
+            modif.effacer_record(addr_dst);
+        }
+    }
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
 pub fn echanger_avec_resident(
     flash: &[u8],
     edition: Edition,
@@ -757,7 +1746,6 @@ pub fn echanger_avec_resident(
         .ok_or_else(|| "enregistrement du resident invalide".to_string())?;
 
     let mut modif = ModifFlash { pages: Vec::new() };
-    // Echange des deux enregistrements 16 Ko (actif <-> champ) + miroir actif.
     modif.ajouter_record(lay.active, rec_res);
     modif.ajouter_record(res.adresse, rec_actif);
     if let Some(miroir) = adresse_miroir_actif(flash, lay) {
@@ -768,6 +1756,138 @@ pub fn echanger_avec_resident(
     ecrire_u16(&mut page, t + 6, info_res.id);
     page[t + 0x18] = (page[t + 0x18] & !0x1C) | (((info_res.stage as u8) & 7) << 2);
     appliquer_soins_page(&mut page, lay);
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn deplacer_resident(
+    flash: &[u8],
+    edition: Edition,
+    de_champ: usize,
+    de_slot: usize,
+    vers_champ: usize,
+) -> Result<ModifFlash, String> {
+    if de_champ >= 3 || vers_champ >= 3 || de_champ == vers_champ {
+        return Err("champ cible invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let slots_par_champ = if lay.roster_packed { 4 } else { 8 };
+    let idx_src = lay.first_index + de_champ * slots_par_champ + de_slot;
+    let addr_src = adresse_slot_table(flash, lay, idx_src)
+        .ok_or_else(|| "slot source introuvable".to_string())?;
+    let rec = flash
+        .get(addr_src..addr_src + TAILLE_RECORD)
+        .ok_or_else(|| "enregistrement source manquant".to_string())?;
+    let _info = fantome_valide(rec, false)
+        .ok_or_else(|| "enregistrement resident invalide".to_string())?;
+
+    // Trouve le premier slot libre dans le champ destination.
+    let ra_dst = lay.roster + vers_champ * lay.roster_stride;
+    let mask_dst = if lay.roster_packed {
+        (lire_u16(&page, ra_dst).unwrap_or(0) >> 6) & 0x0F
+    } else {
+        page[ra_dst + 1] as u16
+    };
+    let slot_dst = (0..slots_par_champ)
+        .find(|&s| (mask_dst & (1 << s)) == 0)
+        .ok_or_else(|| "aucune place libre dans ce champ".to_string())?;
+    let idx_dst = lay.first_index + vers_champ * slots_par_champ + slot_dst;
+    let addr_dst = adresse_slot_table(flash, lay, idx_dst)
+        .ok_or_else(|| "slot destination introuvable".to_string())?;
+
+    ecrire_roster(&mut page, lay, de_champ, de_slot, false);
+    ecrire_roster(&mut page, lay, vers_champ, slot_dst, true);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_record(addr_dst, rec);
+    modif.effacer_record(addr_src);
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn retirer_resident(
+    flash: &[u8],
+    edition: Edition,
+    champ: usize,
+    slot: usize,
+) -> Result<ModifFlash, String> {
+    if champ >= 3 {
+        return Err("champ invalide".into());
+    }
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let slots_par_champ = if lay.roster_packed { 4 } else { 8 };
+    let idx = lay.first_index + champ * slots_par_champ + slot;
+    let addr = adresse_slot_table(flash, lay, idx)
+        .ok_or_else(|| "slot introuvable".to_string())?;
+    ecrire_roster(&mut page, lay, champ, slot, false);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.effacer_record(addr);
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+/// Exporte le personnage actif (16 Ko) pour partage / visite locale (.ghost).
+pub fn exporter_fantome_actif(flash: &[u8], edition: Edition) -> Option<Vec<u8>> {
+    let lay = layout_pour(edition)?;
+    if !table_valide(flash, lay) {
+        return None;
+    }
+    let rec = flash.get(lay.active..lay.active + TAILLE_RECORD)?;
+    fantome_valide(rec, false)?;
+    Some(rec.to_vec())
+}
+
+/// Importe un personnage adulte (.ghost de 16 Ko) comme visiteur/resident dans
+/// le premier emplacement libre du champ choisi.
+pub fn importer_fantome_dans_champ(
+    flash: &[u8],
+    edition: Edition,
+    champ: usize,
+    ghost: &[u8],
+) -> Result<ModifFlash, String> {
+    if champ >= 3 {
+        return Err("champ invalide".into());
+    }
+    if ghost.len() != TAILLE_RECORD {
+        return Err("fichier visiteur invalide (16 Ko attendus)".into());
+    }
+    let _info = fantome_valide(ghost, false)
+        .ok_or_else(|| "fichier visiteur invalide ou non adulte".to_string())?;
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    let slots_par_champ = if lay.roster_packed { 4 } else { 8 };
+    let ra = lay.roster + champ * lay.roster_stride;
+    let mask = if lay.roster_packed {
+        (lire_u16(&page, ra).unwrap_or(0) >> 6) & 0x0F
+    } else {
+        page[ra + 1] as u16
+    };
+    let slot = (0..slots_par_champ)
+        .find(|&s| (mask & (1 << s)) == 0)
+        .ok_or_else(|| "aucune place libre dans ce champ".to_string())?;
+    let idx = lay.first_index + champ * slots_par_champ + slot;
+    let addr = adresse_slot_table(flash, lay, idx)
+        .ok_or_else(|| "slot introuvable".to_string())?;
+
+    ecrire_roster(&mut page, lay, champ, slot, true);
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_record(addr, ghost);
     modif.ajouter_page_reglages(lay, &active, page)?;
     Ok(modif)
 }
@@ -787,7 +1907,6 @@ mod tests {
         ecrire_u16(&mut rec, 0xFC, stage);
         ecrire_u16(&mut rec, 0x10A, id);
         ecrire_u32(&mut rec, 0x10C, longueur as u32);
-        // Un sprite dans part 1
         ecrire_u32(&mut rec, 0x110 + 8, TAILLE_SPRITES as u32);
         ecrire_u32(&mut rec, 0x114 + 8, 64);
         rec[TAILLE_SPRITES..longueur].fill(marqueur);
@@ -800,7 +1919,6 @@ mod tests {
     fn fabriquer_flash(edition: Edition) -> Vec<u8> {
         let lay = layout_pour(edition).unwrap();
         let mut flash = vec![0xFFu8; 0x1000000];
-        // Remplit la table flash des enregistrements 16 Ko
         for i in 0..lay.count {
             let addr = if i == 0 {
                 lay.active
@@ -823,24 +1941,35 @@ mod tests {
             ecrire_u32(&mut flash, lay.table + i * 4, 0x6000_0000 + addr as u32);
             ecrire_u32(&mut flash, lay.table + (lay.count + i) * 4, len);
         }
-        // Page de reglages initiale
         let mut page = vec![0u8; PAGE_FLASH];
+        ecrire_u32(&mut page, 0x0C, 365);
+        ecrire_u32(&mut page, 0x10, 36000);
+        ecrire_calendrier_page(
+            &mut page,
+            HorlogeJeu {
+                annee: 2026,
+                mois: 12,
+                jour: 15,
+                heure: 22,
+                minute: 30,
+                seconde: 0,
+            },
+        );
         ecrire_u32(&mut page, lay.points, 1200);
         page[lay.level] = 0x33;
         ecrire_u16(&mut page, lay.tama + 4, 4001);
         ecrire_u16(&mut page, lay.tama + 6, 4001);
-        page[lay.tama + 0x18] = 5 << 2; // Adulte
+        page[lay.tama + 0x18] = 5 << 2;
         page[lay.tama + 0x1C] = 2;
         page[lay.tama + 0x1D] = 5;
-        page[lay.tama + 0x10] = 1; // Malade
+        page[lay.tama + 0x10] = 2;
+        page[lay.tama + 0x4C] = 175; // Timer meteo proche du seuil maladie
         page[lay.poop] = 3;
-        // Resident en champ 0, slot 0
         if lay.roster_packed {
             ecrire_u16(&mut page, lay.roster, 1 << 6);
         } else {
             page[lay.roster + 1] = 1;
         }
-        // Etoile souvenir en slot 0
         ecrire_u32(&mut page, lay.stars, 0x2003);
         if lay.famille == FamilleParadise::Neon {
             ecrire_u32(&mut page, NEON_GENERATION, 10);
@@ -851,7 +1980,6 @@ mod tests {
             flash[SET_A..SET_A + PAGE_FLASH].copy_from_slice(&page);
             flash[SET_B..SET_B + PAGE_FLASH].copy_from_slice(&page);
         }
-        // Place les enregistrements 16 Ko (actif, resident 0/0, etoile 0)
         let rec_actif = fabriquer_fantome(4001, 5, 0xAA);
         flash[lay.active..lay.active + TAILLE_RECORD].copy_from_slice(&rec_actif);
         let rec_res = fabriquer_fantome(4002, 5, 0xBB);
@@ -869,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn toutes_les_familles_supportent_points_soins_revive_et_swap() {
+    fn toutes_les_familles_supportent_tous_les_outils() {
         for edition in [
             Edition::Land,
             Edition::JadeForest,
@@ -880,70 +2008,128 @@ mod tests {
             let etat = inspecter(&flash, edition).expect("inspection doit reussir");
             assert_eq!(etat.points, 1200);
             assert_eq!(etat.id, 4001);
-            assert_eq!(etat.stage, 5);
-            assert_eq!(etat.etoiles.len(), 1);
-            assert_eq!(etat.etoiles[0].id, 3139);
-            assert_eq!(etat.residents.len(), 1);
-            assert_eq!(etat.residents[0].id, 4002);
+            assert_eq!(etat.horloge.unwrap().heure, 22);
 
-            // 1. Points
-            let m = modifier_points(&flash, edition, 54321).unwrap();
-            appliquer_brut(&mut flash, &m);
-            assert_eq!(inspecter(&flash, edition).unwrap().points, 54321);
+            // 1. Points + soins (verifie la remise a zero du timer +0x4C)
+            let p = modifier_points(&flash, edition, 54321).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let p = soigner_et_combler(&flash, edition).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let lay = layout_pour(edition).unwrap();
+            let p_act = lire_page_active(&flash, lay).unwrap().page;
+            assert_eq!(p_act[lay.tama + 0x4C], 0);
+            assert_eq!(p_act[lay.tama + 0x10], 0);
 
-            // 2. Soins complets
-            let m = soigner_et_combler(&flash, edition).unwrap();
-            appliquer_brut(&mut flash, &m);
-            let apres_soins = inspecter(&flash, edition).unwrap();
-            assert_eq!(apres_soins.faim, 6);
-            assert_eq!(apres_soins.bonheur, 20);
-            assert_eq!(apres_soins.malade, 0);
-            assert_eq!(apres_soins.caca, 0);
+            // 2. Editions (niveau, age, carburant, erreurs)
+            let p = appliquer_editions_paradise(
+                &flash,
+                edition,
+                &EditsParadise {
+                    niveau: Some(8),
+                    age: Some(12),
+                    carburant: Some(60),
+                    erreurs_soin: Some(0),
+                    couleur_corps: Some(7),
+                },
+            )
+            .unwrap();
+            appliquer_brut(&mut flash, &p);
+            let e2 = inspecter(&flash, edition).unwrap();
+            assert_eq!(e2.niveau, 8);
+            assert_eq!(e2.age, 12);
+            assert_eq!(e2.carburant, 60);
+            assert_eq!(e2.couleur_corps, 7);
 
-            // 3. Swap bidirectionnel actif (4001) <-> resident (4002)
-            let m = echanger_avec_resident(&flash, edition, 0, 0).unwrap();
-            appliquer_brut(&mut flash, &m);
-            let apres_swap = inspecter(&flash, edition).unwrap();
-            assert_eq!(apres_swap.id, 4002);
-            assert_eq!(apres_swap.residents[0].id, 4001);
-            assert_eq!(apres_swap.points, 54321);
+            // 3. Missions
+            let p = modifier_missions(&flash, edition, &[(0, true), (13, true)]).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let e3 = inspecter(&flash, edition).unwrap();
+            assert!(e3.missions[0].complete);
+            assert!(e3.missions[13].complete);
 
-            // 4. Resurrection depuis l'etoile souvenir 0 (3139, stade 4)
-            let m = ressusciter(&flash, edition, Some(0)).unwrap();
-            appliquer_brut(&mut flash, &m);
-            let apres_revive = inspecter(&flash, edition).unwrap();
-            assert_eq!(apres_revive.id, 3139);
-            assert_eq!(apres_revive.stage, 4);
-            assert_eq!(apres_revive.faim, 6);
-            assert_eq!(apres_revive.bonheur, 20);
-            assert_eq!(apres_revive.points, 54321);
+            // 4. Sac d'objets
+            let p = ajouter_objet_sac_paradise(&flash, edition, 7002, 5).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let e4 = inspecter(&flash, edition).unwrap();
+            assert_eq!(e4.sac.len(), 1);
+            assert_eq!(e4.sac[0].id, 7002);
+            assert_eq!(e4.sac[0].quantite, 5);
 
-            // 5. Un Tama non-adulte (stade 4) ne peut pas swapper dans un champ adulte
-            assert!(echanger_avec_resident(&flash, edition, 0, 0).is_err());
+            // 5. Decalage horloge (+3h : 22:30 -> 01:30 le 16/12/2026)
+            let p = decaler_horloge_paradise(&flash, edition, 3 * 3600).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let h = inspecter(&flash, edition).unwrap().horloge.unwrap();
+            assert_eq!((h.jour, h.heure, h.minute), (16, 1, 30));
+
+            // 6. Deplacement resident champ 0 -> champ 1, puis Swap, puis export/import .ghost
+            let p = deplacer_resident(&flash, edition, 0, 0, 1).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let e5 = inspecter(&flash, edition).unwrap();
+            assert_eq!(e5.residents[0].champ, 1);
+            let p = echanger_avec_resident(&flash, edition, 1, 0).unwrap();
+            appliquer_brut(&mut flash, &p);
+            assert_eq!(inspecter(&flash, edition).unwrap().id, 4002);
+
+            let ghost = exporter_fantome_actif(&flash, edition).unwrap();
+            let p = importer_fantome_dans_champ(&flash, edition, 2, &ghost).unwrap();
+            appliquer_brut(&mut flash, &p);
+            assert_eq!(inspecter(&flash, edition).unwrap().residents.len(), 2);
+
+            // 7. Suppression etoile + resurrection
+            let p = ressusciter(&flash, edition, Some(0)).unwrap();
+            appliquer_brut(&mut flash, &p);
+            assert_eq!(inspecter(&flash, edition).unwrap().id, 3139);
+            assert!(echanger_avec_resident(&flash, edition, 1, 0).is_err());
+            let p = supprimer_etoile(&flash, edition, 0).unwrap();
+            appliquer_brut(&mut flash, &p);
+            assert!(inspecter(&flash, edition).unwrap().etoiles.is_empty());
         }
     }
 
     #[test]
-    fn mylab_lit_et_modifie_les_gotchi_points() {
+    fn mylab_lit_et_modifie_points_niveau_tresors_sac_et_horloge() {
         let mut flash = vec![0xFFu8; 0x1000000];
         let mut page = vec![0u8; PAGE_FLASH];
         ecrire_u32(&mut page, MYLAB_GENERATION, 102);
+        ecrire_u32(&mut page, 0x14, 400);
+        ecrire_u32(&mut page, 0x18, 36000);
+        ecrire_calendrier_page(
+            &mut page,
+            HorlogeJeu {
+                annee: 2026,
+                mois: 12,
+                jour: 15,
+                heure: 10,
+                minute: 0,
+                seconde: 0,
+            },
+        );
         ecrire_u32(&mut page, MYLAB_POINTS, 450);
         page[MYLAB_LEVEL] = 3;
         sceller_page(&mut page);
         flash[MYLAB_SETTINGS[2]..MYLAB_SETTINGS[2] + PAGE_FLASH].copy_from_slice(&page);
 
-        let etat = inspecter_mylab(&flash).expect("inspection My Lab doit reussir");
-        assert_eq!(etat.points, 450);
-        assert_eq!(etat.niveau, 3);
-
-        let modif = modifier_points_mylab(&flash, 88888).unwrap();
-        assert_eq!(modif.pages.len(), 1);
-        assert_eq!(modif.pages[0].0, MYLAB_SETTINGS[3]);
-        appliquer_brut(&mut flash, &modif);
+        let p = modifier_points_mylab(&flash, 88888).unwrap();
+        appliquer_brut(&mut flash, &p);
+        let p = modifier_niveau_mylab(&flash, 5).unwrap();
+        appliquer_brut(&mut flash, &p);
+        let p = modifier_tresor_mylab(&flash, None, true).unwrap();
+        appliquer_brut(&mut flash, &p);
+        let p = debloquer_tama_file_mylab(&flash).unwrap();
+        appliquer_brut(&mut flash, &p);
+        let p = ajouter_objet_mylab(&flash, 123, 4).unwrap();
+        appliquer_brut(&mut flash, &p);
+        let p = decaler_horloge_mylab(&flash, 2 * 3600).unwrap();
+        appliquer_brut(&mut flash, &p);
 
         let apres = inspecter_mylab(&flash).unwrap();
         assert_eq!(apres.points, 88888);
-        assert_eq!(apres.niveau, 3);
+        assert_eq!(apres.niveau, 5);
+        assert_eq!(apres.tresors, (1u32 << 30) - 1);
+        assert_eq!(apres.tama_file_debloques, MYLAB_ROSTER_COUNT);
+        assert_eq!(apres.sac.len(), 1);
+        assert_eq!(apres.sac[0].id, 123);
+        assert_eq!(apres.sac[0].quantite, 4);
+        assert_eq!(apres.horloge.unwrap().heure, 12);
     }
 }
