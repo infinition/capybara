@@ -17,6 +17,8 @@ pub enum ShellColor {
     JadeForest,
     OrangeTropics,
     WhiteGlacier,
+    Neon,
+    Earth,
 }
 
 /// Les couleurs d'une coque.
@@ -42,6 +44,22 @@ impl ShellColor {
 
     pub fn couleurs(&self) -> Palette {
         match self {
+            ShellColor::Earth => Palette {
+                corps: Color32::from_rgb(63, 180, 179),
+                calotte: Color32::from_rgb(181, 244, 173),
+                ombre: Color32::from_rgb(33, 97, 122),
+                bouton: Color32::from_rgb(255, 201, 111),
+                accent: Color32::from_rgb(249, 167, 107),
+                motif: Color32::from_rgb(55, 134, 181),
+            },
+            ShellColor::Neon => Palette {
+                corps: Color32::from_rgb(105, 85, 204),
+                calotte: Color32::from_rgb(180, 155, 253),
+                ombre: Color32::from_rgb(55, 39, 133),
+                bouton: Color32::from_rgb(130, 248, 212),
+                accent: Color32::from_rgb(249, 110, 181),
+                motif: Color32::from_rgb(223, 93, 181),
+            },
             ShellColor::PinkLand => Palette {
                 corps: Color32::from_rgb(243, 138, 174),
                 calotte: Color32::from_rgb(252, 196, 216),
@@ -95,6 +113,8 @@ impl ShellColor {
 
     pub fn nom(&self) -> &'static str {
         match self {
+            ShellColor::Earth => "Earth",
+            ShellColor::Neon => "Neon Planets",
             ShellColor::PinkLand => "Pink Land",
             ShellColor::BlueWater => "Blue Water",
             ShellColor::PurpleSky => "Purple Sky",
@@ -104,27 +124,29 @@ impl ShellColor {
         }
     }
 
-    pub const TOUTES: [ShellColor; 6] = [
+    pub const TOUTES: [ShellColor; 8] = [
         ShellColor::PinkLand,
         ShellColor::BlueWater,
         ShellColor::PurpleSky,
         ShellColor::JadeForest,
         ShellColor::OrangeTropics,
         ShellColor::WhiteGlacier,
+        ShellColor::Earth,
+        ShellColor::Neon,
     ];
 
     /// Coque d'origine d'une edition.
     ///
-    /// Les dumps publies portent les noms de champs, Land, Water, Sky et Jade
-    /// Forest ; le dump nomme Earth n'a pas d'equivalent commercial connu, on
-    /// lui laisse la coque verte de la foret, la plus proche d'une planete.
     pub fn pour_edition(edition: Edition) -> Self {
         match edition {
             Edition::Land => ShellColor::PinkLand,
             Edition::Water => ShellColor::BlueWater,
             Edition::Sky => ShellColor::PurpleSky,
             Edition::JadeForest => ShellColor::JadeForest,
-            Edition::Earth => ShellColor::JadeForest,
+            Edition::Earth => ShellColor::Earth,
+            Edition::Neon => ShellColor::Neon,
+            Edition::Tropics => ShellColor::OrangeTropics,
+            Edition::Glacier => ShellColor::WhiteGlacier,
             Edition::Inconnue => ShellColor::BlueWater,
         }
     }

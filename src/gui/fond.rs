@@ -52,6 +52,8 @@ impl Cadrage {
 pub struct Habillage {
     #[serde(default)]
     pub illustration: String,
+    #[serde(default)]
+    pub modele: String,
     /// Nom du fichier du papier, dans le dossier de la console. Vide s'il n'y
     /// en a pas : le reste de l'habillage vaut quand meme.
     #[serde(default)]
@@ -220,6 +222,7 @@ impl Default for Habillage {
             masque_cadrage: Cadrage::default(),
             coque_fichier: String::new(),
             illustration: String::new(),
+            modele: String::new(),
             coque_cadrage: Cadrage::default(),
             inclut_le_chapeau: false,
             chapeau_fichier: String::new(),

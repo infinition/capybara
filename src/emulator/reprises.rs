@@ -29,6 +29,8 @@ pub struct PointDeReprise {
     pub cycles: u64,
     /// Nom du fichier dans le dossier du journal.
     pub fichier: String,
+    #[serde(default)]
+    pub scene: Option<u16>,
 }
 
 impl PointDeReprise {
@@ -201,12 +203,13 @@ impl Journal {
         self.derniere_prise = Some(maintenant);
 
         let quand = Local::now();
-        let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S"));
+        let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S-%9f"));
         let etat = machine.instantane();
         if etat.ecrire(&dossier.join(&fichier)).is_err() {
             return;
         }
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier });
+        let scene = apercu(&etat, &dossier.join(&fichier));
+        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
         self.elaguer(&dossier);
         self.ecrire_index(&dossier);
     }
@@ -220,12 +223,13 @@ impl Journal {
             return false;
         };
         let quand = Local::now();
-        let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S"));
+        let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S-%9f"));
         let etat = machine.instantane();
         if etat.ecrire(&dossier.join(&fichier)).is_err() {
             return false;
         }
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier });
+        let scene = apercu(&etat, &dossier.join(&fichier));
+        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
         self.derniere_prise = Some(std::time::Instant::now());
         self.ecrire_index(&dossier);
         true
@@ -247,7 +251,8 @@ impl Journal {
             .unwrap_or_else(|_| Local::now());
         let fichier = format!("importe-{}.tamastate", quand.format("%Y%m%d-%H%M%S"));
         std::fs::copy(source, dossier.join(&fichier)).map_err(|e| e.to_string())?;
-        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier });
+        let scene = apercu(&etat, &dossier.join(&fichier));
+        self.points.push(PointDeReprise { quand, cycles: etat.cycles, fichier, scene });
         self.points.sort_by_key(|p| p.quand);
         self.ecrire_index(&dossier);
         Ok(())
@@ -275,7 +280,7 @@ impl Journal {
             return;
         }
         let point = self.points.remove(indice);
-        let _ = std::fs::remove_file(dossier.join(&point.fichier));
+        retirer(dossier.as_path(), &point.fichier);
         self.ecrire_index(&dossier);
     }
 
@@ -287,7 +292,7 @@ impl Journal {
             if garde {
                 gardes.push(point);
             } else {
-                let _ = std::fs::remove_file(dossier.join(&point.fichier));
+                retirer(dossier, &point.fichier);
             }
         }
         self.points = gardes;
@@ -347,7 +352,7 @@ mod tests {
     use chrono::TimeZone;
 
     fn point(quand: DateTime<Local>) -> PointDeReprise {
-        PointDeReprise { quand, cycles: 0, fichier: String::new() }
+        PointDeReprise { quand, scene: None, cycles: 0, fichier: String::new() }
     }
 
     /// Fait tourner le journal comme `suivre` : un point par minute, elague a
@@ -393,4 +398,24 @@ mod tests {
         assert!(plus_vieux <= age_maximal(), "{} min", plus_vieux.num_minutes());
         assert!(plus_vieux > age_maximal() - Duration::minutes(31), "{} min", plus_vieux.num_minutes());
     }
+}
+
+fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
+    let d = &etat.periph.display;
+    if d.is_enabled {
+        if let Ok(frame) = crate::capture::CaptureFrame::from_rgb565(
+            d.width as u32, d.height as u32, &d.vram, true,
+        ) {
+            let _ = crate::capture::screenshot_png(&chemin.with_extension("preview.png"), &frame, 1);
+        }
+    }
+    if d.my_lab { return None; }
+    Some(u16::from_le_bytes(etat.sram.get(0x1bf4..0x1bf6)?.try_into().ok()?))
+}
+
+fn retirer(dossier: &Path, fichier: &str) {
+    let chemin = dossier.join(fichier);
+    let _ = std::fs::remove_file(&chemin);
+    let _ = std::fs::remove_file(chemin.with_extension("preview.png"));
+    let _ = std::fs::remove_file(chemin.with_extension("note.json"));
 }

@@ -17,6 +17,9 @@ pub enum Edition {
     Sky,
     Land,
     JadeForest,
+    Tropics,
+    Glacier,
+    Neon,
     /// Nom de fichier muet, ou dump d'une autre provenance.
     #[default]
     Inconnue,
@@ -33,6 +36,9 @@ impl Edition {
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         for (motif, edition) in [
+            ("tropic", Edition::Tropics),
+            ("glacier", Edition::Glacier),
+            ("neon", Edition::Neon),
             ("jade", Edition::JadeForest),
             ("forest", Edition::JadeForest),
             ("water", Edition::Water),
@@ -49,6 +55,9 @@ impl Edition {
 
     pub fn nom(&self) -> &'static str {
         match self {
+            Edition::Tropics => "Tropics",
+            Edition::Glacier => "Glacier",
+            Edition::Neon => "Neon Planets",
             Edition::Earth => "Earth",
             Edition::Water => "Water",
             Edition::Sky => "Sky",
