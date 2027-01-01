@@ -102,11 +102,26 @@ impl Gabarit {
         }
     }
 }
+fn rect_norm(dessin: Rect, norm: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(
+            dessin.min.x + dessin.width() * norm.min.x,
+            dessin.min.y + dessin.height() * norm.min.y,
+        ),
+        pos2(
+            dessin.min.x + dessin.width() * norm.max.x,
+            dessin.min.y + dessin.height() * norm.max.y,
+        ),
+    )
+}
+
 pub(crate) fn coque_png(
     ui: &mut Ui,
     zone: Rect,
-    image: &TextureHandle,
+    illustration: &crate::app::illustrations::Illustration,
     ecran: Option<&TextureHandle>,
+    angle_molette: f32,
+    habits: &Habits<'_>,
     souris: crate::touches::Souris,
     enfonces: Enfonces,
 ) -> Commandes {
@@ -117,38 +132,136 @@ pub(crate) fn coque_png(
     if let Some(texture) = ecran {
         ui.painter().image(texture.id(), g.lcd, uv, Color32::WHITE);
     }
-    ui.painter().image(image.id(), g.dessin, uv, Color32::WHITE);
+
     let mut c = Commandes::default();
-    commandes_ecran(ui, g.lcd, souris, &mut c);
-    for ((centre, touche), bas) in g
-        .touches
-        .into_iter()
-        .zip([&mut c.bouton_a, &mut c.bouton_b, &mut c.bouton_c])
-        .zip([enfonces.a, enfonces.b, enfonces.c])
-    {
-        let rep = ui.allocate_rect(
-            Rect::from_center_size(centre, vec2(2., 2.) * g.rayon),
-            Sense::click_and_drag(),
-        );
-        touche.clique |= rep.clicked();
-        touche.maintenu |= rep.is_pointer_button_down_on();
-        if bas || touche.maintenu || rep.hovered() {
-            ui.painter().circle_filled(
-                centre,
-                g.rayon * 0.73,
-                if bas || touche.maintenu {
-                    Color32::from_black_alpha(65)
-                } else {
-                    Color32::from_white_alpha(60)
-                },
+    if let Some(anim) = &illustration.animee {
+        // 1. Corps + calotte d'origine + faceplate originale Capybara.
+        ui.painter().image(anim.corps.id(), g.dessin, uv, Color32::WHITE);
+
+        // 2. Titre au dessus de la dalle (personnalisable depuis l'Atelier).
+        let habillage = habits.reglages;
+        if habillage.titre_visible && !habillage.titre.trim().is_empty() {
+            let titre_col = habillage
+                .titre_couleur
+                .map(|[r, v, b]| Color32::from_rgb(r, v, b))
+                .unwrap_or(anim.couleur_titre);
+            let alpha = (habillage.titre_opacite.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let couleur = Color32::from_rgba_unmultiplied(
+                titre_col.r(),
+                titre_col.g(),
+                titre_col.b(),
+                alpha,
             );
+            let taille = (g.lcd.width() * 0.135 * habillage.titre_taille.clamp(0.3, 3.0))
+                .clamp(6.0, 44.0);
+            let pos = pos2(
+                g.lcd.center().x,
+                g.lcd.min.y
+                    - taille * 0.72
+                    + g.dessin.height() * habillage.titre_dy.clamp(-0.2, 0.2),
+            );
+            let texte = habillage.titre.trim();
+            let fonte = egui::FontId::new(taille, egui::FontFamily::Name("titre".into()));
+            let ombre = Color32::from_rgba_unmultiplied(18, 20, 42, (alpha as u32 * 185 / 255) as u8);
+            for d in [vec2(0., 1.6), vec2(-1.0, 0.5), vec2(1.0, 0.5), vec2(0., -0.8)] {
+                ui.painter()
+                    .text(pos + d, egui::Align2::CENTER_CENTER, texte, fonte.clone(), ombre);
+            }
+            ui.painter()
+                .text(pos, egui::Align2::CENTER_CENTER, texte, fonte, couleur);
+        }
+
+        // 3. Commandes tactiles de l'ecran.
+        commandes_ecran(ui, g.lcd, souris, &mut c);
+
+        // 4. Les 3 boutons illustres A, B, C animes a l'appui.
+        for (((sprite, norm_rect), touche), bas) in anim
+            .boutons
+            .iter()
+            .zip([&mut c.bouton_a, &mut c.bouton_b, &mut c.bouton_c])
+            .zip([enfonces.a, enfonces.b, enfonces.c])
+        {
+            let base_rect = rect_norm(g.dessin, *norm_rect);
+            let rep = ui.allocate_rect(base_rect.expand(base_rect.width() * 0.12), Sense::click_and_drag());
+            touche.clique |= rep.clicked();
+            touche.maintenu |= rep.is_pointer_button_down_on();
+            let appuye = bas || touche.maintenu;
+            let dest = if appuye {
+                let centre = base_rect.center() + vec2(0.0, base_rect.height() * 0.065);
+                Rect::from_center_size(centre, base_rect.size() * 0.94)
+            } else {
+                base_rect
+            };
+            let teinte = if appuye {
+                Color32::from_gray(214)
+            } else {
+                Color32::WHITE
+            };
+            ui.painter().image(sprite.id(), dest, uv, teinte);
+            if !appuye && rep.hovered() {
+                ui.painter().circle_filled(
+                    dest.center(),
+                    dest.width() * 0.44,
+                    Color32::from_white_alpha(30),
+                );
+            }
+        }
+
+        // 5. Molette illustree animee (rotation des stries + enfoncement a l'appui).
+        let roue_base = rect_norm(g.dessin, anim.molette_rect);
+        let (_, r) = commandes_roue(ui, g.dessin, roue_base, roue_base, &mut c);
+        let n_frames = anim.molette_frames.len().max(1);
+        let idx = ((angle_molette.rem_euclid(1.0) * n_frames as f32).round() as usize) % n_frames;
+        let tex_roue = &anim.molette_frames[idx];
+        let roue_enfoncee = enfonces.molette || c.molette.maintenu || r.is_pointer_button_down_on();
+        let dest_roue = if roue_enfoncee {
+            roue_base.translate(vec2(-roue_base.width() * 0.075, 0.0))
+        } else {
+            roue_base
+        };
+        let teinte_roue = if roue_enfoncee {
+            Color32::from_gray(218)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().image(tex_roue.id(), dest_roue, uv, teinte_roue);
+        c.antenne = dest_roue;
+    } else {
+        // Repli pour un PNG importe qui ne suit pas le gabarit a 7 ilots.
+        ui.painter()
+            .image(illustration.apercu.id(), g.dessin, uv, Color32::WHITE);
+        commandes_ecran(ui, g.lcd, souris, &mut c);
+        for ((centre, touche), bas) in g
+            .touches
+            .into_iter()
+            .zip([&mut c.bouton_a, &mut c.bouton_b, &mut c.bouton_c])
+            .zip([enfonces.a, enfonces.b, enfonces.c])
+        {
+            let rep = ui.allocate_rect(
+                Rect::from_center_size(centre, vec2(2., 2.) * g.rayon),
+                Sense::click_and_drag(),
+            );
+            touche.clique |= rep.clicked();
+            touche.maintenu |= rep.is_pointer_button_down_on();
+            if bas || touche.maintenu || rep.hovered() {
+                ui.painter().circle_filled(
+                    centre,
+                    g.rayon * 0.73,
+                    if bas || touche.maintenu {
+                        Color32::from_black_alpha(65)
+                    } else {
+                        Color32::from_white_alpha(60)
+                    },
+                );
+            }
+        }
+        let (_, r) = commandes_roue(ui, g.dessin, g.roue, g.roue, &mut c);
+        if enfonces.molette || r.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(g.roue, 12, Color32::from_black_alpha(40));
         }
     }
-    let (_, r) = commandes_roue(ui, g.dessin, g.roue, g.roue, &mut c);
-    if enfonces.molette || r.is_pointer_button_down_on() {
-        ui.painter()
-            .rect_filled(g.roue, 12, Color32::from_black_alpha(40));
-    }
+
     c.contour = contour_rectangle_arrondi(g.dessin, 0., 4);
     c
 }

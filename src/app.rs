@@ -1607,7 +1607,16 @@ impl TamagotchiApp {
             };
         let illustration = self.art.choix.as_ref().filter(|_|!self.machine.periph.display.my_lab);
         let commandes = if let Some((_,image))=illustration {
-            crate::ui::lcd_panel::coque_png(ui, zone, image, lcd, self.souris, boutons)
+            crate::ui::lcd_panel::coque_png(
+                ui,
+                zone,
+                image,
+                lcd,
+                self.angle_molette,
+                &habits,
+                self.souris,
+                boutons,
+            )
         } else {
             LcdPanel::render(ui, zone, &self.machine.periph.display, self.machine.periph.display.my_lab,
                 lcd,self.shell_color,self.angle_molette,&habits,boutons,self.souris)
@@ -3026,7 +3035,7 @@ mod tests_vitesse {
 mod horloge;
 
 
-mod illustrations;
+pub(crate) mod illustrations;
 
 mod bureau;
 mod couches;

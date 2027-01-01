@@ -1008,7 +1008,7 @@ impl TamagotchiApp {
                         let illustration_tex = if lab {
                             None
                         } else if courant {
-                            self.art.choix.as_ref().map(|(_, t)| t.clone())
+                            self.art.choix.as_ref().map(|(_, ill)| ill.apercu.clone())
                         } else {
                             style_console
                                 .as_ref()
@@ -1019,7 +1019,9 @@ impl TamagotchiApp {
                                     if let Some(t) = self.art.miniatures.get(&chemin_img) {
                                         return Some(t.clone());
                                     }
-                                    if let Some(t) = illustrations::texture(ui.ctx(), &chemin_img, 256) {
+                                    if let Some(t) =
+                                        illustrations::miniature_coque(ui.ctx(), &chemin_img, 256)
+                                    {
                                         self.art.miniatures.insert(chemin_img, t.clone());
                                         Some(t)
                                     } else {
@@ -1247,7 +1249,7 @@ impl TamagotchiApp {
                             let label = label.strip_prefix("Katubug - ").unwrap_or(&label);
                             let (r, rep) = tuile(ui, w, 113., nom == self.fond.illustration, label);
                             if !self.art.miniatures.contains_key(path) {
-                                if let Some(t) = illustrations::texture(ctx, path, 180) {
+                                if let Some(t) = illustrations::miniature_coque(ctx, path, 180) {
                                     self.art.miniatures.insert(path.clone(), t);
                                 }
                             }
