@@ -239,25 +239,17 @@ pub(crate) fn coque_png(
         // 7. Molette illustree animee (uniquement sur Paradise ; absente sur My Lab).
         if let Some((ref frames, roue_norm)) = anim.molette {
             let roue_base = rect_norm(dessin, roue_norm);
-            let (_, r) = commandes_roue(ui, dessin, roue_base, roue_base, &mut c);
+            let _ = commandes_roue(ui, dessin, roue_base, roue_base, &mut c);
             let n_frames = frames.len().max(1);
             let idx = ((angle_molette.rem_euclid(1.0) * n_frames as f32).round() as usize)
                 % n_frames;
             let tex_roue = &frames[idx];
-            let roue_enfoncee =
-                enfonces.molette || c.molette.maintenu || r.is_pointer_button_down_on();
-            let dest_roue = if roue_enfoncee {
-                roue_base.translate(vec2(-roue_base.width() * 0.075, 0.0))
-            } else {
-                roue_base
-            };
-            let teinte_roue = if roue_enfoncee {
-                Color32::from_gray(218)
-            } else {
-                Color32::WHITE
-            };
+            // Le déplacement du dessin ne modifie pas la zone de saisie.
+            let course = enfonces.profondeur;
+            let dest_roue = roue_base.translate(vec2(-roue_base.width() * 0.098 * course, 0.0));
+            let teinte_roue = Color32::from_gray((255.0 - 22.0 * course).round() as u8);
             ui.painter().image(tex_roue.id(), dest_roue, uv, teinte_roue);
-            c.antenne = dest_roue;
+            c.antenne = roue_base;
         } else {
             c.antenne = Rect::NOTHING;
         }

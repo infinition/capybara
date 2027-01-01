@@ -35,6 +35,7 @@ pub struct Enfonces {
     pub b: bool,
     pub c: bool,
     pub molette: bool,
+    pub profondeur: f32,
 }
 
 /// Etat des commandes rendu par le panneau pour une image.
@@ -964,9 +965,8 @@ impl LcdPanel {
         // Enfoncee, la roue s'enfonce dans son logement et s'assombrit, comme
         // les trois boutons. Sans cela rien ne distinguait un appui de molette
         // d'un simple survol.
-        let enfoncee = commandes.molette.maintenu || enfonces.molette;
-        let creux = if enfoncee { 1.5 } else { 0.0 };
-        let teinte = if enfoncee { teinte.gamma_multiply(0.75) } else { teinte };
+        let creux = 1.5 * enfonces.profondeur;
+        let teinte = teinte.gamma_multiply(1. - 0.25 * enfonces.profondeur);
 
         // Roue.
         let roue = molette

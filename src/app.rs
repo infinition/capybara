@@ -323,11 +323,8 @@ pub struct TamagotchiApp {
     /// Derniere recopie de la sauvegarde sur le disque. Le jeu ecrit sa flash
     /// souvent ; on espace les ecritures pour ne pas marteler le disque.
     pub derniere_ecriture: std::time::Instant,
-    /// Position des stries de la roue dessinee, en crans. Elle ne sert qu'au
-    /// dessin.
-    pub angle_molette: f32,
-    /// Cran vers lequel la roue dessinee glisse quand on ne la tient pas.
-    pub angle_molette_cible: f32,
+    /// Animation purement visuelle, indépendante des broches de l'encodeur.
+    mouvement: mouvement::Molette,
     /// Vitesse d'ecoulement du temps de la console, 1 pour le temps reel.
     ///
     /// Sans gouverneur, l'emulateur va aussi vite que la machine le permet, et
@@ -610,8 +607,7 @@ impl TamagotchiApp {
             emplacement_choisi: String::new(),
             nouvel_emplacement: String::new(),
             derniere_ecriture: std::time::Instant::now(),
-            angle_molette: 0.0,
-            angle_molette_cible: 0.0,
+            mouvement: mouvement::Molette::default(),
             note_courante: 0.0,
             note_depuis: 0,
             son_jouait: false,
@@ -1068,6 +1064,7 @@ impl TamagotchiApp {
             return;
         }
         self.encodeur.tourner(crans);
+        self.mouvement.tourner(crans);
     }
 
     /// Pose les deux voies de l'encodeur pour l'instant present de la console.
@@ -1624,7 +1621,9 @@ impl TamagotchiApp {
                 b: self.machine.broche_basse(Machine::BOUTON_B),
                 c: self.machine.broche_basse(Machine::BOUTON_C),
                 molette: self.machine.broche_basse(Machine::BOUTON_MOLETTE),
+                profondeur: if archive.is_some() {0.} else {self.mouvement.profondeur()},
             };
+        let angle = if archive.is_some() {0.} else {self.mouvement.angle()};
         let illustration = self.art.choix.as_ref();
         let commandes = if let Some((_,image))=illustration {
             crate::ui::lcd_panel::coque_png(
@@ -1632,14 +1631,14 @@ impl TamagotchiApp {
                 zone,
                 image,
                 lcd,
-                self.angle_molette,
+                angle,
                 &habits,
                 self.souris,
                 boutons,
             )
         } else {
             LcdPanel::render(ui, zone, &self.machine.periph.display, self.machine.periph.display.my_lab,
-                lcd,self.shell_color,self.angle_molette,&habits,boutons,self.souris)
+                lcd,self.shell_color,angle,&habits,boutons,self.souris)
         };
 
         if archive.is_some() { return; }
@@ -1663,31 +1662,23 @@ impl TamagotchiApp {
                 self.presser(broche);
             }
         }
+        if self.machine.periph.display.my_lab { return; }
         if commandes.molette_tournee != 0 {
-            self.tourner_molette(commandes.molette_tournee);
-        }
-        // Tenue a la souris, la roue suit le pointeur strie pour strie. Sinon
-        // elle glisse jusqu'a son cran, celui ou la menent la molette de la
-        // souris ou le relachement d'une rotation.
-        if commandes.molette_saisie {
-            self.angle_molette += commandes.molette_glissement;
-            self.angle_molette_cible = self.angle_molette;
-        } else {
-            self.angle_molette_cible =
-                (self.angle_molette_cible + commandes.molette_tournee as f32).round();
-            let ecart = self.angle_molette_cible - self.angle_molette;
-            if ecart.abs() < 0.005 {
-                self.angle_molette = self.angle_molette_cible;
+            if commandes.molette_saisie {
+                // Le pointeur fournit déjà la position entre les crans.
+                self.encodeur.tourner(commandes.molette_tournee);
             } else {
-                self.angle_molette += ecart * 0.35;
-                ctx.request_repaint();
+                self.tourner_molette(commandes.molette_tournee);
             }
         }
-        // Les stries ne voient que la partie fractionnaire : ramener les deux
-        // reperes pres de zero garde la precision sur une longue partie.
-        let tours = self.angle_molette_cible.floor();
-        self.angle_molette -= tours;
-        self.angle_molette_cible -= tours;
+        let anime = self.mouvement.avancer(
+            ctx.input(|i| i.time),
+            commandes.molette_saisie,
+            commandes.molette_glissement,
+            commandes.molette.maintenu || boutons.molette,
+            commandes.molette.clique,
+        );
+        if anime { ctx.request_repaint(); }
     }
 
     /// Dossier ou vit le papier de la console courante.
@@ -3124,6 +3115,7 @@ mod tests_vitesse {
 }
 
 mod horloge;
+mod mouvement;
 
 
 pub(crate) mod illustrations;
