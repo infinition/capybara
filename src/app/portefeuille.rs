@@ -4,6 +4,7 @@ use crate::emulator::compagnon::{
     self, EditsParadise, EtatMyLab, EtatParadise, HorlogeJeu, ModifFlash, PLAFOND_POINTS,
 };
 use crate::emulator::{sauvegarde, Edition};
+use chrono::{Datelike, Timelike};
 use egui::{vec2, ColorImage, Context, TextureHandle, TextureOptions};
 
 // Acces direct en SRAM verifie sur une revision de Neon Planets (sans redemarrage).
@@ -33,11 +34,23 @@ fn cible_manuelle(saisie: &str, avant: u32) -> Option<u32> {
     (valeur <= PLAFOND_POINTS && valeur != avant).then_some(valeur)
 }
 
-fn format_horloge(h: HorlogeJeu) -> String {
+pub(super) fn format_horloge(h: HorlogeJeu) -> String {
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
         h.annee, h.mois, h.jour, h.heure, h.minute, h.seconde
     )
+}
+
+fn horloge_pc_locale() -> HorlogeJeu {
+    let now = chrono::Local::now();
+    HorlogeJeu {
+        annee: now.year().clamp(2025, 2099) as u16,
+        mois: now.month() as u16,
+        jour: now.day() as u16,
+        heure: now.hour() as u16,
+        minute: now.minute() as u16,
+        seconde: now.second() as u16,
+    }
 }
 
 fn delta_vers_heure(h: HorlogeJeu, heure_cible: u16) -> i64 {
@@ -179,6 +192,47 @@ impl TamagotchiApp {
         self.machine.bus.sram.data[SOLDE_SRAM].copy_from_slice(&apres.to_le_bytes());
         self.espace.saisie_gp.clear();
         self.espace.information = Some(self.i18n.t_args("gp.done", &[("n", &apres.to_string())]));
+    }
+
+    pub(super) fn horloge_console(&self) -> Option<HorlogeJeu> {
+        self.machine.empreinte.as_ref()?;
+        let rtc = self.machine.periph.snsys.secondes;
+        if self.machine.periph.display.my_lab {
+            compagnon::horloge_courante_mylab(&self.machine.bus.flash.data, rtc)
+        } else {
+            compagnon::horloge_courante_paradise(
+                &self.machine.bus.flash.data,
+                self.machine.edition,
+                rtc,
+            )
+        }
+    }
+
+    pub(super) fn synchroniser_horloge_pc(&mut self) {
+        if self.machine.empreinte.is_none() {
+            return;
+        }
+        let cible = horloge_pc_locale();
+        let rtc = self.machine.periph.snsys.secondes;
+        let res = if self.machine.periph.display.my_lab {
+            compagnon::synchroniser_horloge_mylab(&self.machine.bus.flash.data, cible, rtc)
+        } else {
+            compagnon::synchroniser_horloge_paradise(
+                &self.machine.bus.flash.data,
+                self.machine.edition,
+                cible,
+                rtc,
+            )
+        };
+        match res {
+            Ok(modif) => {
+                let msg = self
+                    .i18n
+                    .t_args("prefs.sync_clock_done", &[("date", &format_horloge(cible))]);
+                self.appliquer_modif_compagnon(modif, msg, false);
+            }
+            Err(err) => self.espace.erreur = Some(err),
+        }
     }
 
     fn appliquer_solde_flash(&mut self, apres: u32) {
@@ -1077,7 +1131,7 @@ impl TamagotchiApp {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("bonus.clock_title"));
             info(ui, self.i18n.t("bonus.clock_desc"));
-            let Some(h) = etat.and_then(|e| e.horloge) else {
+            let Some(h) = self.horloge_console().or_else(|| etat.and_then(|e| e.horloge)) else {
                 info(ui, self.i18n.t("bonus.no_save"));
                 return;
             };
@@ -1087,6 +1141,7 @@ impl TamagotchiApp {
                     .t_args("bonus.clock_now", &[("date", &format_horloge(h))]),
             );
             let mut delta: Option<i64> = None;
+            let mut sync_pc = false;
             ui.horizontal_wrapped(|ui| {
                 for (lbl, sec) in [
                     ("-6 h", -6 * 3600),
@@ -1109,8 +1164,13 @@ impl TamagotchiApp {
                 if ui.button(self.i18n.t("bonus.clock_evening")).clicked() {
                     delta = Some(delta_vers_heure(h, 20));
                 }
+                if ui.button(self.i18n.t("prefs.sync_clock")).clicked() {
+                    sync_pc = true;
+                }
             });
-            if let Some(d) = delta.filter(|&d| d != 0) {
+            if sync_pc {
+                self.synchroniser_horloge_pc();
+            } else if let Some(d) = delta.filter(|&d| d != 0) {
                 match compagnon::decaler_horloge_paradise(
                     &self.machine.bus.flash.data,
                     self.machine.edition,
@@ -1391,7 +1451,7 @@ impl TamagotchiApp {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("bonus.clock_title"));
             info(ui, self.i18n.t("bonus.clock_desc"));
-            let Some(h) = etat.and_then(|e| e.horloge) else {
+            let Some(h) = self.horloge_console().or_else(|| etat.and_then(|e| e.horloge)) else {
                 info(ui, self.i18n.t("bonus.no_save"));
                 return;
             };
@@ -1401,6 +1461,7 @@ impl TamagotchiApp {
                     .t_args("bonus.clock_now", &[("date", &format_horloge(h))]),
             );
             let mut delta: Option<i64> = None;
+            let mut sync_pc = false;
             ui.horizontal_wrapped(|ui| {
                 for (lbl, sec) in [
                     ("-6 h", -6 * 3600),
@@ -1423,8 +1484,13 @@ impl TamagotchiApp {
                 if ui.button(self.i18n.t("bonus.clock_evening")).clicked() {
                     delta = Some(delta_vers_heure(h, 20));
                 }
+                if ui.button(self.i18n.t("prefs.sync_clock")).clicked() {
+                    sync_pc = true;
+                }
             });
-            if let Some(d) = delta.filter(|&d| d != 0) {
+            if sync_pc {
+                self.synchroniser_horloge_pc();
+            } else if let Some(d) = delta.filter(|&d| d != 0) {
                 match compagnon::decaler_horloge_mylab(&self.machine.bus.flash.data, d) {
                     Ok(m) => {
                         let msg = self.i18n.t("bonus.clock_done");

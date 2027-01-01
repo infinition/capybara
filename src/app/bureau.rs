@@ -1675,6 +1675,32 @@ impl TamagotchiApp {
                 )
                 .changed();
             info(ui, self.i18n.t("prefs.time"));
+            ui.separator();
+            let horloge = self.horloge_console();
+            let mut sync_pc = false;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(h) = horloge {
+                    badge(
+                        ui,
+                        self.i18n.t_args(
+                            "prefs.clock_tama",
+                            &[("date", &super::portefeuille::format_horloge(h))],
+                        ),
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        horloge.is_some(),
+                        egui::Button::new(self.i18n.t("prefs.sync_clock")),
+                    )
+                    .clicked()
+                {
+                    sync_pc = true;
+                }
+            });
+            if sync_pc {
+                self.synchroniser_horloge_pc();
+            }
         });
         let son = |app: &mut Self, ui: &mut Ui, m: &mut bool| {
             carte(ui, |ui| {

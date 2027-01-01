@@ -624,23 +624,59 @@ fn ecrire_calendrier_page(page: &mut [u8], h: HorlogeJeu) {
     ecrire_u16(page, 0x26, h.seconde);
 }
 
+fn lire_horloge_courante_page(page: &[u8], est_mylab: bool, rtc_secondes: u32) -> Option<HorlogeJeu> {
+    let off = if est_mylab { 0x14 } else { 0x0C };
+    let jours = lire_u32(page, off)? as i64;
+    let secs = lire_u32(page, off + 4)? as i64;
+    if jours > 30_000 || secs >= DAY_SECONDS {
+        return lire_calendrier_page(page);
+    }
+    let total = jours * DAY_SECONDS + secs + rtc_secondes as i64;
+    secondes_2025_vers_calendrier(total).or_else(|| lire_calendrier_page(page))
+}
+
 fn decaler_horloge_page(page: &mut [u8], est_mylab: bool, delta_secondes: i64) -> Result<(), String> {
     let off = if est_mylab { 0x14 } else { 0x0C };
     let jours = lire_u32(page, off).ok_or_else(|| "horloge illisible".to_string())? as i64;
     let secs = lire_u32(page, off + 4).ok_or_else(|| "horloge illisible".to_string())? as i64;
-    let cal = lire_calendrier_page(page).ok_or_else(|| "calendrier illisible".to_string())?;
     let base_tot = jours * DAY_SECONDS + secs + delta_secondes;
-    let cal_tot = calendrier_vers_secondes_2025(cal)
-        .ok_or_else(|| "calendrier invalide".to_string())?
-        + delta_secondes;
-    if base_tot < 0 || cal_tot < 0 {
+    if base_tot < 0 {
         return Err("date cible anterieure a 2025".into());
     }
-    let nouveau_cal = secondes_2025_vers_calendrier(cal_tot)
-        .ok_or_else(|| "date cible hors limites".to_string())?;
+    if let Some(cal) = lire_calendrier_page(page) {
+        let cal_tot = calendrier_vers_secondes_2025(cal)
+            .ok_or_else(|| "calendrier invalide".to_string())?
+            + delta_secondes;
+        if cal_tot < 0 {
+            return Err("date cible anterieure a 2025".into());
+        }
+        let nouveau_cal = secondes_2025_vers_calendrier(cal_tot)
+            .ok_or_else(|| "date cible hors limites".to_string())?;
+        ecrire_calendrier_page(page, nouveau_cal);
+    }
     ecrire_u32(page, off, (base_tot / DAY_SECONDS) as u32);
     ecrire_u32(page, off + 4, (base_tot % DAY_SECONDS) as u32);
-    ecrire_calendrier_page(page, nouveau_cal);
+    Ok(())
+}
+
+fn synchroniser_horloge_page(
+    page: &mut [u8],
+    est_mylab: bool,
+    cible: HorlogeJeu,
+    rtc_secondes: u32,
+) -> Result<(), String> {
+    let cible_tot = calendrier_vers_secondes_2025(cible)
+        .ok_or_else(|| "date cible hors limites (2025..2099)".to_string())?;
+    let base_tot = cible_tot - rtc_secondes as i64;
+    if base_tot < 0 {
+        return Err("compteur horloge superieur a la date cible".into());
+    }
+    let off = if est_mylab { 0x14 } else { 0x0C };
+    ecrire_u32(page, off, (base_tot / DAY_SECONDS) as u32);
+    ecrire_u32(page, off + 4, (base_tot % DAY_SECONDS) as u32);
+    if lire_calendrier_page(page).is_some() {
+        ecrire_calendrier_page(page, cible);
+    }
     Ok(())
 }
 
@@ -968,11 +1004,28 @@ pub fn ajouter_objet_mylab(flash: &[u8], id: u16, quantite: u8) -> Result<ModifF
     sceller_modif_mylab(&active, page)
 }
 
+pub fn horloge_courante_mylab(flash: &[u8], rtc_secondes: u32) -> Option<HorlogeJeu> {
+    let active = lire_page_mylab(flash)?;
+    lire_horloge_courante_page(&active.page, true, rtc_secondes)
+}
+
 pub fn decaler_horloge_mylab(flash: &[u8], delta_secondes: i64) -> Result<ModifFlash, String> {
     let active = lire_page_mylab(flash)
         .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
     let mut page = active.page.clone();
     decaler_horloge_page(&mut page, true, delta_secondes)?;
+    sceller_modif_mylab(&active, page)
+}
+
+pub fn synchroniser_horloge_mylab(
+    flash: &[u8],
+    cible: HorlogeJeu,
+    rtc_secondes: u32,
+) -> Result<ModifFlash, String> {
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    synchroniser_horloge_page(&mut page, true, cible, rtc_secondes)?;
     sceller_modif_mylab(&active, page)
 }
 
@@ -1525,6 +1578,16 @@ pub fn retirer_objet_arc2(
     Ok(modif)
 }
 
+pub fn horloge_courante_paradise(
+    flash: &[u8],
+    edition: Edition,
+    rtc_secondes: u32,
+) -> Option<HorlogeJeu> {
+    let lay = layout_pour(edition)?;
+    let active = lire_page_active(flash, lay)?;
+    lire_horloge_courante_page(&active.page, false, rtc_secondes)
+}
+
 pub fn decaler_horloge_paradise(
     flash: &[u8],
     edition: Edition,
@@ -1538,6 +1601,25 @@ pub fn decaler_horloge_paradise(
         .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
     let mut page = active.page.clone();
     decaler_horloge_page(&mut page, false, delta_secondes)?;
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
+pub fn synchroniser_horloge_paradise(
+    flash: &[u8],
+    edition: Edition,
+    cible: HorlogeJeu,
+    rtc_secondes: u32,
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    synchroniser_horloge_page(&mut page, false, cible, rtc_secondes)?;
     let mut modif = ModifFlash { pages: Vec::new() };
     modif.ajouter_page_reglages(lay, &active, page)?;
     Ok(modif)
@@ -2055,11 +2137,25 @@ mod tests {
             assert_eq!(e4.sac[0].id, 7002);
             assert_eq!(e4.sac[0].quantite, 5);
 
-            // 5. Decalage horloge (+3h : 22:30 -> 01:30 le 16/12/2026)
+            // 5. Decalage horloge (+3h : 22:30 -> 01:30 le 16/12/2026) + sync PC
             let p = decaler_horloge_paradise(&flash, edition, 3 * 3600).unwrap();
             appliquer_brut(&mut flash, &p);
             let h = inspecter(&flash, edition).unwrap().horloge.unwrap();
             assert_eq!((h.jour, h.heure, h.minute), (16, 1, 30));
+
+            let cible_pc = HorlogeJeu {
+                annee: 2027,
+                mois: 1,
+                jour: 1,
+                heure: 19,
+                minute: 25,
+                seconde: 42,
+            };
+            let rtc = 1_345_395u32;
+            let p = synchroniser_horloge_paradise(&flash, edition, cible_pc, rtc).unwrap();
+            appliquer_brut(&mut flash, &p);
+            let h_live = horloge_courante_paradise(&flash, edition, rtc).unwrap();
+            assert_eq!(h_live, cible_pc);
 
             // 6. Deplacement resident champ 0 -> champ 1, puis Swap, puis export/import .ghost
             let p = deplacer_resident(&flash, edition, 0, 0, 1).unwrap();
@@ -2131,5 +2227,18 @@ mod tests {
         assert_eq!(apres.sac[0].id, 123);
         assert_eq!(apres.sac[0].quantite, 4);
         assert_eq!(apres.horloge.unwrap().heure, 12);
+
+        let cible_pc = HorlogeJeu {
+            annee: 2027,
+            mois: 1,
+            jour: 1,
+            heure: 19,
+            minute: 30,
+            seconde: 15,
+        };
+        let rtc = 2_797_203u32;
+        let p = synchroniser_horloge_mylab(&flash, cible_pc, rtc).unwrap();
+        appliquer_brut(&mut flash, &p);
+        assert_eq!(horloge_courante_mylab(&flash, rtc), Some(cible_pc));
     }
 }
