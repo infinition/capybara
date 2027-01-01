@@ -875,6 +875,19 @@ impl ModifFlash {
     }
 }
 
+/// Une écriture refusée laisse la flash et le suivi des pages dans leur état initial.
+pub fn enregistrer_modif_flash(machine: &mut Machine, modif: &ModifFlash) -> Result<(), String> {
+    let avant = machine.instantane();
+    let revision = machine.bus.flash.revision;
+    appliquer_modif_flash(machine, modif);
+    if let Err(e) = machine.ecrire_sauvegarde() {
+        machine.restaurer(&avant);
+        machine.bus.flash.revision = revision;
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Ecrit les pages modifiees dans la flash de la machine et les marque salies.
 pub fn appliquer_modif_flash(machine: &mut Machine, modif: &ModifFlash) {
     for (addr, data) in &modif.pages {
@@ -882,6 +895,7 @@ pub fn appliquer_modif_flash(machine: &mut Machine, modif: &ModifFlash) {
         if *addr < fin {
             machine.bus.flash.data[*addr..fin].copy_from_slice(&data[..(fin - *addr)]);
             machine.bus.flash.pages_salies.insert(*addr / PAGE_FLASH);
+            machine.bus.flash.revision = machine.bus.flash.revision.wrapping_add(1);
         }
     }
     machine.cpu.oublier_le_cache();

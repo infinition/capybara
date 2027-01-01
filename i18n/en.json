@@ -1,4 +1,8 @@
 {
+  "save.incompatible": "Incompatible snapshot. Open the original firmware for this console.",
+  "save.legacy": "Legacy snapshot without a fingerprint. Only the model and firmware path could be checked.",
+  "save.journal_error": "Could not update the recovery history. Check the disk.",
+  "save.no_slot": "Open a saved game to create a recovery point.",
   "save.write_error": "Save failed. Check the disk and try again.",
   "save.partner_conflict": "This game is already open on the main console.",
   "save.partner_error": "Could not save the partner game. The link remains open.",

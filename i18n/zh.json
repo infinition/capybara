@@ -1,4 +1,8 @@
 {
+  "save.incompatible": "快照不兼容。请打开该设备的原始固件。",
+  "save.legacy": "旧快照没有指纹，只能验证型号和固件路径。",
+  "save.journal_error": "无法更新恢复记录。请检查磁盘。",
+  "save.no_slot": "请先打开存档再创建恢复点。",
   "save.write_error": "保存失败。请检查磁盘后重试。",
   "save.partner_conflict": "此存档已在主机上打开。",
   "save.partner_error": "无法保存伙伴存档。连接仍保持打开。",

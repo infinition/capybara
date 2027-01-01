@@ -1,4 +1,8 @@
 {
+  "save.incompatible": "Instantané incompatible. Ouvrez le firmware d’origine de cette console.",
+  "save.legacy": "Ancien instantané sans empreinte. Seuls le modèle et le chemin du firmware ont pu être vérifiés.",
+  "save.journal_error": "Le journal des sauvegardes n’a pas pu être mis à jour. Vérifiez le disque.",
+  "save.no_slot": "Ouvrez une partie enregistrée pour créer un point de reprise.",
   "save.write_error": "Échec de l’enregistrement. Vérifiez le disque et réessayez.",
   "save.partner_conflict": "Cette partie est déjà ouverte sur la console principale.",
   "save.partner_error": "Impossible d’enregistrer la partie partenaire. La liaison reste ouverte.",

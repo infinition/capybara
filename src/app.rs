@@ -1200,11 +1200,17 @@ impl TamagotchiApp {
             Ok(e) => e,
             Err(e) => return format!("{} {}", self.i18n.choisir("Lecture impossible :", "Lecture impossible :"), e),
         };
-        if !etat.firmware.is_empty() && etat.firmware != self.load_path_input {
+        if self.machine.empreinte.is_none() && !etat.firmware.is_empty() {
             self.load_firmware(std::path::PathBuf::from(etat.firmware.clone()));
         }
-        if self.load_path_input.is_empty() {
-            return "Charge d'abord le dump de flash correspondant.".to_string();
+        if self.machine.empreinte.is_none() || !etat.compatible(&self.machine) {
+            return self.i18n.t("save.incompatible");
+        }
+        if !self.proteger_avant_modif() {
+            return self.i18n.t("save.fail");
+        }
+        if etat.empreinte.is_none() {
+            self.espace.information = Some(self.i18n.t("save.legacy"));
         }
         self.machine.restaurer(&etat);
         self.invalider_session();
@@ -2013,10 +2019,7 @@ impl TamagotchiApp {
             self.espace.information = Some(msg.clone());
             self.status_msg = Some(msg);
         } else {
-            let msg = self.i18n.choisir(
-                "Ouvre une partie avant de poser un point.",
-                "Open a game before creating a recovery point.",
-            );
+            let msg = self.i18n.t(if self.reprises.actif() { "save.fail" } else { "save.no_slot" });
             self.espace.erreur = Some(msg.to_string());
             self.status_msg = Some(msg.to_string());
         }
@@ -2031,9 +2034,16 @@ impl TamagotchiApp {
         else {
             return;
         };
-        match self.reprises.adopter(&chemin) {
-            Ok(()) => self.status_msg = Some(self.i18n.choisir("Instantane importe.", "Snapshot imported.").to_string()),
-            Err(e) => self.status_msg = Some(format!("{} : {}", self.i18n.choisir("Instantane refuse", "Snapshot rejected"), e)),
+        match self.reprises.adopter(&chemin, &self.machine) {
+            Ok(ancien) => {
+                let cle = if ancien { "save.legacy" } else { "save.created_ok" };
+                self.espace.information = Some(self.i18n.t(cle));
+                self.status_msg = self.espace.information.clone();
+            }
+            Err(cle) => {
+                self.espace.erreur = Some(self.i18n.t(cle));
+                self.status_msg = self.espace.erreur.clone();
+            }
         }
     }
 
@@ -2100,6 +2110,10 @@ impl TamagotchiApp {
             self.status_msg = Some(self.i18n.choisir("Point de reprise illisible.", "Unreadable recovery point.").to_string());
             return;
         };
+        if !etat.compatible(&self.machine) {
+            self.espace.erreur = Some(self.i18n.t("save.incompatible"));
+            return;
+        }
         if !self.reprises.prendre_maintenant(&self.machine) {
             self.espace.erreur = Some(self.i18n.t("save.fail"));
             return;
@@ -2137,7 +2151,9 @@ impl TamagotchiApp {
         } else {
             format!("{} {}.", self.i18n.choisir("Console revenue a", "Console restored to"), quand)
         });
-        if horloge_synchro {
+        if etat.empreinte.is_none() {
+            self.espace.information = Some(self.i18n.t("save.legacy"));
+        } else if horloge_synchro {
             self.espace.information = self.status_msg.clone();
         }
     }
@@ -2672,6 +2688,10 @@ impl eframe::App for TamagotchiApp {
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.reprises.prendre_erreur() {
+            self.espace.erreur = Some(self.i18n.t("save.journal_error"));
+            self.status_msg = self.espace.erreur.clone();
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && (!self.arreter_partenaire(true) || self.machine.ecrire_sauvegarde().is_err())
         {

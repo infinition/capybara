@@ -224,16 +224,23 @@ impl TamagotchiApp {
         lire_sram(&self.machine.bus.sram.data)
     }
 
-    fn proteger_avant_modif(&mut self) -> bool {
-        if !self.reprises.actif() {
-            return true;
+    pub(super) fn proteger_avant_modif(&mut self) -> bool {
+        if !self.reprises.actif() || self.machine.sauvegarde_active.is_none() {
+            self.espace.erreur = Some(self.i18n.t("save.no_slot"));
+            return false;
         }
-        if !self.reprises.prendre_maintenant(&self.machine) {
+        if !self.reprises.prendre_manuel(&self.machine) {
             self.espace.erreur = Some(self.i18n.t("save.fail"));
             return false;
         }
-        let dernier = self.reprises.points().len().saturating_sub(1);
-        self.reprises.proteger(dernier);
+        true
+    }
+
+    fn enregistrer_modif(&mut self, modif: &ModifFlash) -> bool {
+        if compagnon::enregistrer_modif_flash(&mut self.machine, modif).is_err() {
+            self.espace.erreur = Some(self.i18n.t("save.write_error"));
+            return false;
+        }
         true
     }
 
@@ -248,8 +255,9 @@ impl TamagotchiApp {
         if !self.proteger_avant_modif() {
             return;
         }
-        compagnon::appliquer_modif_flash(&mut self.machine, &modif);
-        let _ = self.machine.ecrire_sauvegarde();
+        if !self.enregistrer_modif(&modif) {
+            return;
+        }
         let snap_sav = sauvegarde::Sauvegarde::depuis(&self.machine);
         snap_sav.appliquer(&mut self.machine);
         self.machine.remplacer_la_pile();
@@ -351,8 +359,9 @@ impl TamagotchiApp {
         let Ok(modif) = res else {
             return false;
         };
-        compagnon::appliquer_modif_flash(&mut self.machine, &modif);
-        let _ = self.machine.ecrire_sauvegarde();
+        if !self.enregistrer_modif(&modif) {
+            return false;
+        }
         let snap_sav = sauvegarde::Sauvegarde::depuis(&self.machine);
         snap_sav.appliquer(&mut self.machine);
         self.machine.remplacer_la_pile();

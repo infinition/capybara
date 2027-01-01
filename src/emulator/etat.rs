@@ -42,6 +42,8 @@ pub struct Instantane {
     /// au lieu d'obliger a le faire d'abord a la main.
     #[serde(default)]
     pub firmware: String,
+    #[serde(default)]
+    pub empreinte: Option<String>,
 }
 
 impl Machine {
@@ -67,6 +69,7 @@ impl Machine {
             periph: self.periph.clone(),
             console: self.console.clone(),
             is_running: self.is_running,
+            empreinte: self.empreinte.clone(),
             firmware: self.firmware_path.clone().unwrap_or_default(),
         }
     }
@@ -77,6 +80,9 @@ impl Machine {
     /// l'instantane reviennent a l'image de reference : sans cela une
     /// sauvegarde faite apres l'instantane survivrait a la restauration.
     pub fn restaurer(&mut self, etat: &Instantane) {
+        if !etat.compatible(self) {
+            return;
+        }
         // Le premier tour de la boucle de veille est a refaire dans l'etat
         // restaure, voir `avancer_dans_la_veille`.
         self.veille_wfi_vu = None;
@@ -137,6 +143,28 @@ impl Machine {
 }
 
 impl Instantane {
+    /// L'empreinte du dossier se termine par le condensat du contenu du dump.
+    /// Les anciens points ne connaissent que le modèle et le chemin d'origine.
+    pub fn compatible(&self, machine: &Machine) -> bool {
+        if self.periph.display.my_lab != machine.periph.display.my_lab
+            || self.sram.len() != machine.bus.sram.data.len()
+            || self.pram.len() != machine.bus.pram.data.len()
+            || self.pages_flash.iter().any(|(&n, page)| {
+                n >= machine.bus.flash.data.len().div_ceil(PAGE_FLASH) || page.len() != PAGE_FLASH
+            })
+        {
+            return false;
+        }
+        match (&self.empreinte, &machine.empreinte) {
+            (Some(source), Some(cible)) => {
+                source.rsplit('-').next() == cible.rsplit('-').next()
+            }
+            (Some(_), None) => false,
+            (None, _) => machine.firmware_path.as_deref().unwrap_or_default() == self.firmware,
+        }
+    }
+
+
     /// Ecrit l'instantane dans un fichier.
     ///
     /// Le format est du JSON : verbeux pour des tableaux d'octets, mais lisible

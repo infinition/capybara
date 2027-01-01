@@ -105,6 +105,7 @@ pub struct Journal {
     points: Vec<PointDeReprise>,
     derniere_prise: Option<std::time::Instant>,
     deces: bool,
+    erreur_ecriture: bool,
 }
 
 /// Ecart entre deux prises.
@@ -148,6 +149,7 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             deces: false,
+            erreur_ecriture: false,
             dossier: None,
             points: Vec::new(),
             derniere_prise: None,
@@ -161,12 +163,24 @@ impl Journal {
     /// Un point dont le fichier a disparu est oublie : le dossier peut avoir
     /// ete nettoye a la main entre deux lancements.
     pub fn ouvrir(&mut self, dossier: PathBuf) {
-        let _ = std::fs::create_dir_all(&dossier);
+        self.fermer();
         let index = dossier.join("index.json");
-        let points: Vec<PointDeReprise> = std::fs::read_to_string(&index)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let points: Vec<PointDeReprise> = match std::fs::create_dir_all(&dossier)
+            .and_then(|_| std::fs::read(&index))
+        {
+            Ok(data) => match serde_json::from_slice(&data) {
+                Ok(points) => points,
+                Err(_) => {
+                    self.erreur_ecriture = true;
+                    return;
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && dossier.is_dir() => Vec::new(),
+            Err(_) => {
+                self.erreur_ecriture = true;
+                return;
+            }
+        };
         self.deces = dossier.join("deces").is_file();
         self.points = points
             .into_iter()
@@ -211,6 +225,7 @@ impl Journal {
         let Some(dir) = &self.dossier else {
             return;
         };
+        let avant = self.points.clone();
         let mut modifie = false;
         for p in self.points.iter_mut().rev() {
             if p.fichier.starts_with("importe-") {
@@ -244,25 +259,36 @@ impl Journal {
             modifie = true;
             break;
         }
-        if modifie {
-            self.ecrire_index(dir);
+        if modifie && self.ecrire_index(dir).is_err() {
+            self.points = avant;
+            self.erreur_ecriture = true;
+            return;
         }
         if scene == "EVENT_DEAD" {
             self.deces = true;
-            let _ = std::fs::write(dir.join("deces"), []);
+            self.erreur_ecriture |= std::fs::write(dir.join("deces"), []).is_err();
         }
     }
 
     pub fn proteger(&mut self, indice: usize) {
         if let (Some(dir), Some(p)) = (&self.dossier, self.points.get_mut(indice)) {
+            let avant = p.protege;
             p.protege = true;
-            self.ecrire_index(dir);
+            if self.ecrire_index(dir).is_err() {
+                self.points[indice].protege = avant;
+                self.erreur_ecriture = true;
+            }
         }
+    }
+
+    pub fn prendre_erreur(&mut self) -> bool {
+        std::mem::take(&mut self.erreur_ecriture)
     }
 
     /// Ferme le journal, sans rien effacer sur le disque.
     pub fn fermer(&mut self) {
         self.deces = false;
+        self.erreur_ecriture = false;
         self.dossier = None;
         self.points.clear();
         self.derniere_prise = None;
@@ -296,23 +322,11 @@ impl Journal {
         }
         self.derniere_prise = Some(maintenant);
 
-        let quand = Local::now();
-        let fichier = format!("{}.tamastate", quand.format("%Y%m%d-%H%M%S-%9f"));
-        let etat = machine.instantane();
-        if ecrire_nouveau(&etat, &dossier.join(&fichier)).is_err() {
+        if !self.prendre_maintenant(machine) {
+            self.erreur_ecriture = true;
             return;
         }
-        let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
-        self.points.push(PointDeReprise {
-            protege: false,
-            quand,
-            cycles: etat.cycles,
-            fichier,
-            scene,
-            precedente,
-        });
         self.elaguer(&dossier);
-        self.ecrire_index(&dossier);
     }
 
     /// Prend un point tout de suite, sans attendre la cadence.
@@ -348,8 +362,13 @@ impl Journal {
             scene,
             precedente,
         });
+        if self.ecrire_index(&dossier).is_err() {
+            if let Some(point) = self.points.pop() {
+                retirer(&dossier, &point.fichier);
+            }
+            return false;
+        }
         self.derniere_prise = Some(std::time::Instant::now());
-        self.ecrire_index(&dossier);
         true
     }
 
@@ -358,11 +377,14 @@ impl Journal {
     /// Il est relu avant d'etre adopte : un fichier illisible ne doit pas
     /// entrer dans la liste, on ne s'en apercevrait qu'au moment de s'en
     /// servir. Son heure est celle du fichier, a defaut celle du jour.
-    pub fn adopter(&mut self, source: &Path) -> Result<(), String> {
+    pub fn adopter(&mut self, source: &Path, machine: &Machine) -> Result<bool, &'static str> {
         let Some(dossier) = self.dossier.clone() else {
-            return Err("aucune partie ouverte".to_string());
+            return Err("save.no_slot");
         };
-        let etat = Instantane::lire(source)?;
+        let etat = Instantane::lire(source).map_err(|_| "save.snaperror")?;
+        if !etat.compatible(machine) {
+            return Err("save.incompatible");
+        }
         let quand: DateTime<Local> = std::fs::metadata(source)
             .and_then(|m| m.modified())
             .map(DateTime::from)
@@ -372,19 +394,23 @@ impl Journal {
             quand.format("%Y%m%d-%H%M%S"),
             rand::random::<u64>()
         );
-        ecrire_nouveau(&etat, &dossier.join(&fichier)).map_err(|e| e.to_string())?;
+        ecrire_nouveau(&etat, &dossier.join(&fichier)).map_err(|_| "save.journal_error")?;
         let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
         self.points.push(PointDeReprise {
-            protege: false,
+            protege: true,
             quand,
             cycles: etat.cycles,
-            fichier,
+            fichier: fichier.clone(),
             scene,
             precedente,
         });
         self.points.sort_by_key(|p| p.quand);
-        self.ecrire_index(&dossier);
-        Ok(())
+        if self.ecrire_index(&dossier).is_err() {
+            self.points.retain(|p| p.fichier != fichier);
+            retirer(&dossier, &fichier);
+            return Err("save.journal_error");
+        }
+        Ok(etat.empreinte.is_none())
     }
 
     /// Chemin du fichier d'un point, pour le recopier ailleurs.
@@ -409,31 +435,45 @@ impl Journal {
             return;
         }
         let point = self.points.remove(indice);
-        retirer(dossier.as_path(), &point.fichier);
-        self.ecrire_index(&dossier);
+        if self.ecrire_index(&dossier).is_err() {
+            self.points.insert(indice, point);
+            self.erreur_ecriture = true;
+            return;
+        }
+        retirer(&dossier, &point.fichier);
     }
 
-    /// Espace les points selon leur age, et efface ceux qui tombent.
+    /// Ne retirer les fichiers qu'après validation du nouvel index.
     fn elaguer(&mut self, dossier: &Path) {
         let garder = a_garder(&self.points, Local::now());
-        let mut gardes = Vec::with_capacity(self.points.len());
-        for (point, garde) in self.points.drain(..).zip(garder) {
-            if garde || point.protege {
-                gardes.push(point);
-            } else {
+        if self.points.iter().zip(&garder).all(|(p, g)| p.protege || *g) {
+            return;
+        }
+        let avant = std::mem::take(&mut self.points);
+        self.points = avant.iter().zip(&garder)
+            .filter(|(p, g)| p.protege || **g)
+            .map(|(p, _)| p.clone()).collect();
+        if self.ecrire_index(dossier).is_err() {
+            self.points = avant;
+            self.erreur_ecriture = true;
+            return;
+        }
+        for (point, garde) in avant.into_iter().zip(garder) {
+            if !garde && !point.protege {
                 retirer(dossier, &point.fichier);
             }
         }
-        self.points = gardes;
     }
 
-    fn ecrire_index(&self, dossier: &Path) {
-        if let Ok(texte) = serde_json::to_string_pretty(&self.points) {
-            let tmp = dossier.join("index.tmp");
-            if std::fs::write(&tmp, texte).is_ok() {
-                let _ = std::fs::rename(tmp, dossier.join("index.json"));
-            }
-        }
+    fn ecrire_index(&self, dossier: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let donnees = serde_json::to_vec_pretty(&self.points)?;
+        let tmp = dossier.join("index.tmp");
+        let mut fichier = std::fs::File::create(&tmp)?;
+        fichier.write_all(&donnees)?;
+        fichier.sync_all()?;
+        drop(fichier);
+        std::fs::rename(tmp, dossier.join("index.json"))
     }
 }
 
@@ -593,7 +633,7 @@ fn ecrire_nouveau(etat: &Instantane, chemin: &Path) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(chemin)?;
-    if let Err(e) = fichier.write_all(&data) {
+    if let Err(e) = fichier.write_all(&data).and_then(|_| fichier.sync_all()) {
         drop(fichier);
         let _ = std::fs::remove_file(chemin);
         return Err(e);
@@ -676,7 +716,7 @@ mod tests_protection {
         assert!(j.points[0].protege && !j.points[1].protege);
         j.points[0].quand = Local::now() - Duration::days(40);
         j.elaguer(&dir);
-        j.ecrire_index(&dir);
+        j.ecrire_index(&dir).unwrap();
         j.fermer();
         assert!(!j.deces());
         j.ouvrir(dir.clone());
@@ -690,8 +730,8 @@ mod tests_protection {
         assert_eq!(j.points.len(), total);
         j.surveiller("EVENT_BIRTH", &table);
         assert!(!j.deces());
-        j.adopter(&path).unwrap();
-        j.adopter(&path).unwrap();
+        j.adopter(&path, &m).unwrap();
+        j.adopter(&path, &m).unwrap();
         assert_eq!(
             j.points
                 .iter()
