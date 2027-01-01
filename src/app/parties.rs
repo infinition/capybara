@@ -477,14 +477,26 @@ impl TamagotchiApp {
                 }
             });
         });
-        info(
-            ui,
-            self.i18n.t(if self.espace.secours {
-                "save.hint"
-            } else {
-                "save.help"
-            }),
-        );
+        if self.espace.secours {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(48, 38, 76))
+                .stroke(Stroke::new(1.0_f32, VIOLET))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(self.i18n.t("save.hint")).color(ENCRE));
+                        if ui.button(self.i18n.t("save.cancel")).clicked() {
+                            self.espace.secours = false;
+                            self.espace.apercu = None;
+                            self.espace.confirmation = None;
+                        }
+                    });
+                });
+            ui.add_space(4.);
+        } else {
+            info(ui, self.i18n.t("save.help"));
+        }
         if self.reprises.points().is_empty() {
             carte(ui, |ui| info(ui, self.i18n.t("save.none")));
             return;
@@ -910,14 +922,22 @@ impl TamagotchiApp {
                                         self.espace.erreur = Some(self.i18n.t("save.failed"));
                                     }
                                 }
-                                if ui
-                                    .button(self.i18n.t(if self.espace.secours {
-                                        "save.rescue"
-                                    } else {
-                                        "save.restore"
-                                    }))
-                                    .clicked()
-                                {
+                                let etiquette_action = self.i18n.t(if self.espace.secours {
+                                    "save.rescue_from"
+                                } else {
+                                    "save.restore"
+                                });
+                                let bouton_action = if self.espace.secours && suggere {
+                                    egui::Button::new(
+                                        RichText::new(etiquette_action)
+                                            .strong()
+                                            .color(Color32::from_rgb(19, 20, 34)),
+                                    )
+                                    .fill(VIOLET)
+                                } else {
+                                    egui::Button::new(etiquette_action)
+                                };
+                                if ui.add(bouton_action).clicked() {
                                     self.espace.apercu = Some(fichier.clone());
                                     self.espace.confirmation = Some((fichier.clone(), true));
                                 }
@@ -951,7 +971,11 @@ impl TamagotchiApp {
                                     }));
                                     if ui
                                         .button(self.i18n.t(if restore {
-                                            "save.restore"
+                                            if self.espace.secours {
+                                                "save.rescue_confirm"
+                                            } else {
+                                                "save.restore"
+                                            }
                                         } else {
                                             "save.delete"
                                         }))
