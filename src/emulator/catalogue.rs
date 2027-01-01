@@ -913,36 +913,185 @@ pub fn icone_objet_arc2(bytes: &[u8]) -> Option<RgbaImage> {
     None
 }
 
-/// Valide et lit un fichier Lab Item autonome (format ARC2 de 16 Ko).
-pub fn analyser_objet_arc2(bytes: &[u8]) -> Option<ObjetArc2> {
-    if bytes.len() != 0x4000 {
+/// Normalise un bloc ARC2 Lab Item (compact depuis My Lab ou deja 16 Ko) au format
+/// exact de 16 Ko (0x4000 octets) attendu par les emplacements Flash de Paradise.
+pub fn normaliser_arc2_16ko(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 0xE0 || bytes.len() > 0x4000 {
         return None;
     }
     let (chk, length, ents) = arc_parse(bytes, 0)?;
-    if length + 16 != bytes.len() || ents.len() != 3 || arc_checksum(bytes, 0, length) != chk {
+    if length + 16 > bytes.len() || ents.len() != 3 || arc_checksum(bytes, 0, length) != chk {
         return None;
     }
     let data = ents[0];
     if data.offset != 64 || data.offset + data.ulen < 0xD6 || u32_le(bytes, data.offset)? != 46 {
         return None;
     }
-    let words = u32_le(bytes, 64 + 0x4C)? as usize;
+    if bytes.len() == 0x4000 && length == 0x3FF0 {
+        return Some(bytes.to_vec());
+    }
+    let mut out = vec![0u8; 0x4000];
+    out[..bytes.len()].copy_from_slice(bytes);
+    out[8..12].copy_from_slice(&(0x3FF0u32).to_le_bytes());
+    let new_chk = arc_checksum(&out, 0, 0x3FF0);
+    out[4..8].copy_from_slice(&new_chk.to_le_bytes());
+    Some(out)
+}
+
+/// Valide et lit un fichier Lab Item autonome (format ARC2 de 16 Ko ou compact)
+/// avec decodage du nom dans la langue demandee (repli EN).
+pub fn analyser_objet_arc2_lang(bytes: &[u8], fr: bool) -> Option<ObjetArc2> {
+    let octets = normaliser_arc2_16ko(bytes)?;
+    let (_, _, ents) = arc_parse(&octets, 0)?;
+    let data = ents[0];
+    let words = u32_le(&octets, 64 + 0x4C)? as usize;
     if words * 2 < 0x54 || words * 2 + 2 > data.ulen {
         return None;
     }
-    let id = u16_le(bytes, 64 + words * 2)?;
-    let prix_achat = u16_le(bytes, 0xD2)?;
-    let prix_vente = u16_le(bytes, 0xD4)?;
-    let nom = table_texte_langue(bytes, 0, false)
+    let id = u16_le(&octets, 64 + words * 2)?;
+    let prix_achat = u16_le(&octets, 0xD2)?;
+    let prix_vente = u16_le(&octets, 0xD4)?;
+    let nom = table_texte_langue(&octets, 0, fr)
         .and_then(|t| lire_chaine_table(t, 1))
+        .or_else(|| table_texte_langue(&octets, 0, false).and_then(|t| lire_chaine_table(t, 1)))
         .unwrap_or_else(|| format!("ARC2 #{id}"));
     Some(ObjetArc2 {
         id,
         nom,
         prix_achat,
         prix_vente,
-        octets: bytes.to_vec(),
+        octets,
     })
+}
+
+/// Valide et lit un fichier Lab Item autonome (format ARC2 de 16 Ko ou compact).
+pub fn analyser_objet_arc2(bytes: &[u8]) -> Option<ObjetArc2> {
+    analyser_objet_arc2_lang(bytes, false)
+}
+
+/// Objet Labo ARC2 extrait a la volee d'un dump local de l'utilisateur
+/// (My Lab ou autre console Paradise ayant deja recu des objets Labo).
+#[derive(Debug, Clone)]
+pub struct ObjetArc2Local {
+    pub objet: ObjetArc2,
+    pub source: String,
+    pub empreinte: u32,
+}
+
+fn nom_source_dump(chemin: &std::path::Path, est_mylab: bool) -> String {
+    if est_mylab {
+        return "My Lab".to_string();
+    }
+    let brut = chemin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Paradise");
+    let bas = brut.to_lowercase();
+    for (mot, lib) in [
+        ("neon", "Neon Planets"),
+        ("glacier", "Glacier"),
+        ("tropic", "Tropical"),
+        ("jade", "Jade Forest"),
+        ("water", "Water"),
+        ("sky", "Sky"),
+        ("earth", "Land"),
+        ("land", "Land"),
+    ] {
+        if bas.contains(mot) {
+            return lib.to_string();
+        }
+    }
+    brut.chars().take(18).collect()
+}
+
+/// Scanne les dumps locaux de l'utilisateur (dossier firmwares) pour en extraire
+/// tous les Lab Items ARC2 disponibles (aucune ressource tierce embarquee).
+pub fn scanner_arc2_locaux(firmwares: &[std::path::PathBuf], fr: bool) -> Vec<ObjetArc2Local> {
+    use std::collections::HashSet;
+    const BASES_SLOTS_PARADISE: [usize; 3] = [0xD4A000, 0xD3A000, 0xDBA000];
+    let mut vus: HashSet<(u16, u32)> = HashSet::new();
+    let mut out: Vec<ObjetArc2Local> = Vec::new();
+
+    for chemin in firmwares {
+        let Ok(rom) = std::fs::read(chemin) else {
+            continue;
+        };
+        if rom.len() < 0x300000 {
+            continue;
+        }
+        // 1. Dump My Lab : packs ARC2 imbriques a partir de root[3].
+        if let Some((_, _, root)) = arc_parse(&rom, ASSET_BASE_MYLAB) {
+            if root.len() > 3 {
+                let source = nom_source_dump(chemin, true);
+                for ent in &root[3..] {
+                    let abs_sub = ASSET_BASE_MYLAB + ent.offset;
+                    let Some((_, _, sub_ents)) = arc_parse(&rom, abs_sub) else {
+                        continue;
+                    };
+                    for sub in sub_ents {
+                        let start = abs_sub + sub.offset;
+                        let end = start + sub.ulen;
+                        let Some(slice) = rom.get(start..end) else {
+                            continue;
+                        };
+                        if let Some(obj) = analyser_objet_arc2_lang(slice, fr) {
+                            let chk = u32_le(&obj.octets, 4).unwrap_or(0);
+                            if vus.insert((obj.id, chk)) {
+                                out.push(ObjetArc2Local {
+                                    objet: obj,
+                                    source: source.clone(),
+                                    empreinte: chk,
+                                });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        // 2. Dump Paradise : 40 emplacements ARC2 de 16 Ko en Flash.
+        let source = nom_source_dump(chemin, false);
+        for &base in &BASES_SLOTS_PARADISE {
+            for slot in 0..40 {
+                let addr = base + slot * 0x4000;
+                if rom.get(addr..addr + 4) != Some(b"ARC2") {
+                    continue;
+                }
+                let Some(slice) = rom.get(addr..addr + 0x4000) else {
+                    continue;
+                };
+                if let Some(obj) = analyser_objet_arc2_lang(slice, fr) {
+                    let chk = u32_le(&obj.octets, 4).unwrap_or(0);
+                    if vus.insert((obj.id, chk)) {
+                        out.push(ObjetArc2Local {
+                            objet: obj,
+                            source: source.clone(),
+                            empreinte: chk,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Numerote proprement les variantes qui partagent exactement le meme nom et ID.
+    let mut comptes: HashMap<(u16, String), usize> = HashMap::new();
+    for item in &out {
+        *comptes
+            .entry((item.objet.id, item.objet.nom.clone()))
+            .or_insert(0) += 1;
+    }
+    let mut curseurs: HashMap<(u16, String), usize> = HashMap::new();
+    for item in &mut out {
+        let cle = (item.objet.id, item.objet.nom.clone());
+        if comptes.get(&cle).copied().unwrap_or(0) > 1 {
+            let n = curseurs.entry(cle).or_insert(0);
+            *n += 1;
+            item.objet.nom = format!("{} (#{n})", item.objet.nom);
+        }
+    }
+    out.sort_by(|a, b| a.objet.id.cmp(&b.objet.id).then(a.objet.nom.cmp(&b.objet.nom)));
+    out
 }
 
 #[cfg(test)]
@@ -1027,5 +1176,30 @@ mod tests {
                 assert!(ok_portraits > ids.len() / 2, "{fichier}: trop peu de portraits decodes ({ok_portraits}/{})", ids.len());
             }
         }
+        let chemins: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+            })
+            .collect();
+        let locaux = scanner_arc2_locaux(&chemins, true);
+        let ok_minis = locaux
+            .iter()
+            .filter(|x| icone_objet_arc2(&x.objet.octets).is_some())
+            .count();
+        println!(
+            "ARC2 locaux: total={} minis_ok={ok_minis} sample={:?}",
+            locaux.len(),
+            locaux
+                .iter()
+                .take(8)
+                .map(|x| (x.objet.id, &x.objet.nom, &x.source))
+                .collect::<Vec<_>>()
+        );
+        assert!(locaux.len() >= 5, "devrait detecter les ARC2 locaux");
+        assert_eq!(ok_minis, locaux.len(), "toutes les miniatures ARC2 doivent se decoder");
     }
 }

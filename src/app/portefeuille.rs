@@ -132,6 +132,42 @@ impl TamagotchiApp {
         tex
     }
 
+    fn assurer_arc2_locaux(&mut self, forcer: bool) {
+        let fr = self.i18n.language() == Language::Fr;
+        let cle = format!("{}:{fr}", self.espace.liste.len());
+        if !forcer && self.espace.arc2_locaux_cle == cle {
+            return;
+        }
+        let chemins = if self.espace.liste.is_empty() {
+            sauvegarde::firmwares_connus()
+        } else {
+            self.espace.liste.clone()
+        };
+        self.espace.arc2_locaux = catalogue::scanner_arc2_locaux(&chemins, fr);
+        self.espace.icones_arc2_locaux.clear();
+        self.espace.arc2_locaux_cle = cle;
+    }
+
+    fn icone_arc2_local_texture(
+        &mut self,
+        ctx: &Context,
+        empreinte: u32,
+        octets: &[u8],
+    ) -> Option<TextureHandle> {
+        if let Some(cached) = self.espace.icones_arc2_locaux.get(&empreinte) {
+            return cached.clone();
+        }
+        let tex = catalogue::icone_objet_arc2(octets).map(|img| {
+            let data = ColorImage::from_rgba_unmultiplied(
+                [img.width() as usize, img.height() as usize],
+                img.as_raw(),
+            );
+            ctx.load_texture(format!("arc2loc:{empreinte}"), data, TextureOptions::NEAREST)
+        });
+        self.espace.icones_arc2_locaux.insert(empreinte, tex.clone());
+        tex
+    }
+
     pub(super) fn portrait_texture(
         &mut self,
         ctx: &Context,
@@ -1278,37 +1314,45 @@ impl TamagotchiApp {
                 info(ui, self.i18n.t("bonus.no_save"));
                 return;
             };
-            if ui.button(self.i18n.t("bonus.arc2_import")).clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("ARC2 Lab Item", &["bin", "arc", "arc2"])
-                    .pick_file()
-                {
-                    match std::fs::read(&p) {
-                        Ok(bytes) => {
-                            if let Some(obj) = catalogue::analyser_objet_arc2(&bytes) {
-                                let nom = obj.nom.clone();
-                                match compagnon::installer_objet_arc2(
-                                    &self.machine.bus.flash.data,
-                                    self.machine.edition,
-                                    &obj,
-                                ) {
-                                    Ok(m) => {
-                                        self.espace.icones_arc2.clear();
-                                        let msg = self
-                                            .i18n
-                                            .t_args("bonus.arc2_installed", &[("name", &nom)]);
-                                        self.appliquer_modif_compagnon(m, msg, false);
+            self.assurer_arc2_locaux(false);
+            let fr = self.i18n.language() == Language::Fr;
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(self.i18n.t("bonus.arc2_import")).clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("ARC2 Lab Item", &["bin", "arc", "arc2"])
+                        .pick_file()
+                    {
+                        match std::fs::read(&p) {
+                            Ok(bytes) => {
+                                if let Some(obj) = catalogue::analyser_objet_arc2_lang(&bytes, fr) {
+                                    let nom = obj.nom.clone();
+                                    match compagnon::installer_objet_arc2(
+                                        &self.machine.bus.flash.data,
+                                        self.machine.edition,
+                                        &obj,
+                                    ) {
+                                        Ok(m) => {
+                                            self.espace.icones_arc2.clear();
+                                            let msg = self
+                                                .i18n
+                                                .t_args("bonus.arc2_installed", &[("name", &nom)]);
+                                            self.appliquer_modif_compagnon(m, msg, false);
+                                        }
+                                        Err(err) => self.espace.erreur = Some(err),
                                     }
-                                    Err(err) => self.espace.erreur = Some(err),
+                                } else {
+                                    self.espace.erreur = Some(self.i18n.t("bonus.arc2_invalid"));
                                 }
-                            } else {
-                                self.espace.erreur = Some(self.i18n.t("bonus.arc2_invalid"));
                             }
+                            Err(err) => self.espace.erreur = Some(err.to_string()),
                         }
-                        Err(err) => self.espace.erreur = Some(err.to_string()),
                     }
                 }
-            }
+                if ui.button(self.i18n.t("bonus.arc2_rescan")).clicked() {
+                    self.espace.actualiser();
+                    self.assurer_arc2_locaux(true);
+                }
+            });
             if e.arc2_installes.is_empty() {
                 info(ui, self.i18n.t("bonus.arc2_empty"));
             } else {
@@ -1371,6 +1415,163 @@ impl TamagotchiApp {
                         }
                         Err(err) => self.espace.erreur = Some(err),
                     }
+                }
+            }
+
+            // Bibliotheque locale extraite a la volee des dumps de l'utilisateur (My Lab / Paradise).
+            ui.separator();
+            let nb_locaux = self.espace.arc2_locaux.len();
+            ui.label(
+                egui::RichText::new(self.i18n.t_args(
+                    "bonus.arc2_local_title",
+                    &[("n", &nb_locaux.to_string())],
+                ))
+                .strong(),
+            );
+            info(ui, self.i18n.t("bonus.arc2_local_desc"));
+            if nb_locaux == 0 {
+                info(ui, self.i18n.t("bonus.arc2_local_empty"));
+                return;
+            }
+
+            let installes_chk: std::collections::HashSet<u32> = e
+                .arc2_installes
+                .iter()
+                .filter_map(|s| {
+                    let b = self.machine.bus.flash.data.get(s.adresse + 4..s.adresse + 8)?;
+                    Some(u32::from_le_bytes(b.try_into().ok()?))
+                })
+                .collect();
+            let q = self.espace.filtre_objets.trim().to_lowercase();
+            let indices: Vec<usize> = self
+                .espace
+                .arc2_locaux
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| {
+                    q.is_empty()
+                        || it.objet.nom.to_lowercase().contains(&q)
+                        || it.source.to_lowercase().contains(&q)
+                        || it.objet.id.to_string().contains(&q)
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+
+            let mut a_installer: Option<usize> = None;
+            let largeur = ui.available_width();
+            let cols = ((largeur + 8.) / 142.).floor().clamp(2., 5.) as usize;
+            let carte_w = ((largeur - 8. * (cols.saturating_sub(1) as f32)) / cols as f32)
+                .max(118.)
+                .floor();
+            let lbl_install = self.i18n.t("bonus.arc2_install");
+            let lbl_ok = self.i18n.t("bonus.arc2_installed_badge");
+
+            egui::ScrollArea::vertical()
+                .id_salt("arc2-locaux-grid")
+                .max_height(320.)
+                .show(ui, |ui| {
+                    for ligne in indices.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.;
+                            for &idx in ligne {
+                                let (empreinte, id, nom, source, octets) = {
+                                    let it = &self.espace.arc2_locaux[idx];
+                                    (
+                                        it.empreinte,
+                                        it.objet.id,
+                                        it.objet.nom.clone(),
+                                        it.source.clone(),
+                                        it.objet.octets.clone(),
+                                    )
+                                };
+                                let deja = installes_chk.contains(&empreinte);
+                                let tex = self.icone_arc2_local_texture(ctx, empreinte, &octets);
+                                let bord = if deja {
+                                    egui::Stroke::new(
+                                        1.3_f32,
+                                        egui::Color32::from_rgb(106, 206, 152),
+                                    )
+                                } else {
+                                    egui::Stroke::new(
+                                        1.0_f32,
+                                        egui::Color32::from_rgb(56, 52, 74),
+                                    )
+                                };
+                                egui::Frame::new()
+                                    .fill(egui::Color32::from_rgb(30, 27, 43))
+                                    .stroke(bord)
+                                    .corner_radius(10.)
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.set_width((carte_w - 18.).max(96.));
+                                        ui.vertical_centered(|ui| {
+                                            egui::Frame::new()
+                                                .fill(egui::Color32::from_rgb(19, 17, 29))
+                                                .corner_radius(8.)
+                                                .inner_margin(egui::Margin::same(4))
+                                                .show(ui, |ui| {
+                                                    if let Some(t) = tex {
+                                                        ui.image((t.id(), vec2(48., 48.)));
+                                                    } else {
+                                                        ui.allocate_exact_size(
+                                                            vec2(48., 48.),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                    }
+                                                });
+                                            ui.add_space(4.);
+                                            let court = if nom.chars().count() > 15 {
+                                                let t: String = nom.chars().take(14).collect();
+                                                format!("{t}…")
+                                            } else {
+                                                nom.clone()
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(court).strong().size(12.5),
+                                            )
+                                            .on_hover_text(format!("{nom} (ID {id} · {source})"));
+                                            ui.label(
+                                                egui::RichText::new(source)
+                                                    .size(10.5)
+                                                    .color(egui::Color32::from_rgb(150, 145, 176)),
+                                            );
+                                            ui.add_space(3.);
+                                            if deja {
+                                                ui.label(
+                                                    egui::RichText::new(&lbl_ok)
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(egui::Color32::from_rgb(
+                                                            124, 214, 162,
+                                                        )),
+                                                );
+                                            } else if ui.small_button(&lbl_install).clicked() {
+                                                a_installer = Some(idx);
+                                            }
+                                        });
+                                    });
+                            }
+                        });
+                        ui.add_space(8.);
+                    }
+                });
+
+            if let Some(idx) = a_installer {
+                let obj = self.espace.arc2_locaux[idx].objet.clone();
+                let nom = obj.nom.clone();
+                match compagnon::installer_objet_arc2(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    &obj,
+                ) {
+                    Ok(m) => {
+                        self.espace.icones_arc2.clear();
+                        let msg = self
+                            .i18n
+                            .t_args("bonus.arc2_installed", &[("name", &nom)]);
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
                 }
             }
         });
