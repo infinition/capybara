@@ -610,7 +610,7 @@ impl TamagotchiApp {
         change |= ui
             .checkbox(
                 &mut self.fond.titre_visible,
-                self.i18n.choisir("Mot imprime", "Printed title"),
+                self.i18n.choisir("Mot imprimé", "Printed title"),
             )
             .changed();
         if self.fond.titre_visible {

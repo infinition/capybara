@@ -176,11 +176,12 @@ pub(crate) fn coque_png(
             );
             let taille = (lcd.width() * 0.112 * habillage.titre_taille.clamp(0.3, 3.0))
                 .clamp(6.0, 38.0);
+            let decalage_defaut = if anim.molette.is_some() { -0.005 } else { -0.025 };
             let pos = pos2(
                 lcd.center().x,
                 lcd.min.y
                     - taille * 0.56
-                    + dessin.height() * habillage.titre_dy.clamp(-0.2, 0.2),
+                    + dessin.height() * (decalage_defaut + habillage.titre_dy.clamp(-0.2, 0.2)),
             );
             let texte = habillage.titre.trim();
             let fonte = egui::FontId::new(taille, egui::FontFamily::Name("titre".into()));
