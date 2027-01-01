@@ -843,23 +843,62 @@ impl TamagotchiApp {
         let pret = self.machine.empreinte.is_some();
         let w = ui.available_width();
         let petit = w < 490.;
-        let (r, _) =
-            ui.allocate_exact_size(vec2(w, if petit { 426. } else { 288. }), Sense::hover());
+        let h_banniere = if petit {
+            (426. * self.zoom_bureau).clamp(360., 520.)
+        } else {
+            (288. * self.zoom_bureau).clamp(230., 430.)
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(w, h_banniere), Sense::hover());
         ciel(ui, r);
         let img = if petit {
-            Rect::from_center_size(r.center_top() + vec2(0., 88.), vec2(168., 166.))
+            let h_img = (166. * self.zoom_bureau).clamp(132., 224.);
+            let w_img = (168. * self.zoom_bureau).clamp(134., (w - 32.).max(134.));
+            Rect::from_center_size(r.center_top() + vec2(0., h_img * 0.5 + 10.), vec2(w_img, h_img))
         } else {
             Rect::from_center_size(
                 r.min + vec2(w * 0.747, r.height() / 2.),
-                vec2(w * 0.44, 242.),
+                vec2((w * 0.44 * self.zoom_bureau).clamp(160., w * 0.46), (h_banniere - 28.).max(160.)),
             )
         };
         let contenu = if petit {
-            Rect::from_min_max(r.min + vec2(17., 174.), r.max - vec2(14., 9.))
+            Rect::from_min_max(r.min + vec2(17., img.bottom() + 8.), r.max - vec2(14., 9.))
         } else {
-            Rect::from_min_max(r.min + vec2(26., 30.), r.min + vec2(w * 0.52, 254.))
+            Rect::from_min_max(
+                r.min + vec2(26., 30.),
+                r.min + vec2((img.left() - 12.).max(r.min.x + 180.), h_banniere - 24.),
+            )
         };
-        self.apercu_console(ui, img);
+        let outils_visibles = self.survol_outils_console(ui, img);
+        let pilule_zone = Rect::from_min_size(
+            img.min + vec2(4., 4.),
+            vec2((img.width() - 8.).clamp(80., 184.), 30.),
+        );
+        let sur_pilule = outils_visibles
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| pilule_zone.contains(p));
+        if self.ecran_bureau {
+            let zone_ecran = Rect::from_min_max(
+                img.min,
+                pos2(img.max.x, (img.max.y - 30.).max(img.min.y + 40.)),
+            );
+            self.dessiner_ecran_carte(ui, zone_ecran, None, sur_pilule, "accueil-ecran");
+            let zone_retour = Rect::from_min_max(
+                pos2(img.min.x, zone_ecran.max.y + 2.),
+                img.max,
+            );
+            let mut pied = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("accueil-retour-coque")
+                    .max_rect(zone_retour),
+            );
+            pied.vertical_centered(|ui| self.bouton_retour_coque(ui));
+        } else {
+            self.apercu_console(ui, img);
+        }
+        if outils_visibles {
+            self.dessiner_outils_console(ui, pilule_zone, "accueil-outils");
+        }
         let mut u = ui.new_child(egui::UiBuilder::new().max_rect(contenu));
         let label = if pret {
             edition(Path::new(&self.load_path_input)).0
@@ -1075,12 +1114,26 @@ impl TamagotchiApp {
         let large = ui.available_width() > 635.;
         let apercu = |app: &mut Self, u: &mut Ui| {
             let taille = u.available_width();
-            let (r, _) = u.allocate_exact_size(
-                vec2(taille, if large { 326. } else { 210. }),
-                Sense::hover(),
-            );
+            let h_apercu = (if large { 326. } else { 210. } * app.zoom_bureau).clamp(180., 480.);
+            let (r, _) = u.allocate_exact_size(vec2(taille, h_apercu), Sense::hover());
             ciel(u, r);
-            app.apercu_console(u, r.shrink(10.));
+            let outils_visibles = app.survol_outils_console(u, r);
+            let pilule_zone = Rect::from_min_size(
+                r.min + vec2(8., 8.),
+                vec2((r.width() - 16.).clamp(80., 184.), 30.),
+            );
+            let sur_pilule = outils_visibles
+                && u.input(|i| i.pointer.hover_pos())
+                    .is_some_and(|p| pilule_zone.contains(p));
+            if app.ecran_bureau {
+                app.dessiner_ecran_carte(u, r.shrink(10.), None, sur_pilule, "atelier-ecran");
+            } else {
+                app.apercu_console(u, r.shrink(10.));
+            }
+            if outils_visibles {
+                app.dessiner_outils_console(u, pilule_zone, "atelier-outils");
+            }
+            app.bouton_retour_coque(u);
             if app.machine.is_running {
                 u.horizontal_wrapped(|u| {
                     if bouton(u, app.i18n.t("home.playcase")) {
@@ -1514,34 +1567,15 @@ impl TamagotchiApp {
         let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         ciel(ui, r);
 
-        let maintenant = ui.input(|i| i.time);
-        let pos_pointeur = ui.input(|i| i.pointer.hover_pos());
-        let survole = !egui::Popup::is_any_open(ui.ctx())
-            && pos_pointeur.is_some_and(|p| {
-                r.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
-            });
-        let outils_visibles = if survole {
-            let debut = *self.espace.survol_moniteur_depuis.get_or_insert(maintenant);
-            let ecoule = maintenant - debut;
-            if ecoule < 1.0 {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(
-                        (1.0 - ecoule).max(0.016),
-                    ));
-                false
-            } else {
-                true
-            }
-        } else {
-            self.espace.survol_moniteur_depuis = None;
-            false
-        };
-
+        let outils_visibles = self.survol_outils_console(ui, r);
         let pilule_zone = Rect::from_min_size(
             r.min + vec2(8., 8.),
             vec2((r.width() - 16.).clamp(80., 184.), 30.),
         );
-        let sur_pilule = outils_visibles && pos_pointeur.is_some_and(|p| pilule_zone.contains(p));
+        let sur_pilule = outils_visibles
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| pilule_zone.contains(p));
 
         let zone = if compact {
             Rect::from_min_size(r.min + vec2(4., 4.), vec2(h - 8., h - 8.))
@@ -1549,70 +1583,8 @@ impl TamagotchiApp {
             r.shrink(8.)
         };
         if self.ecran_bureau {
-            let cadre_ecran = crate::ui::lcd_panel::fit_lcd(
-                zone.shrink(6.),
-                &self.machine.periph.display,
-            );
-            let p = ui.painter();
-            p.rect_filled(cadre_ecran.expand(4.), 12., Color32::from_rgb(14, 15, 26));
-            p.rect_stroke(
-                cadre_ecran.expand(4.),
-                12.,
-                Stroke::new(1.2f32, TRAIT),
-                egui::StrokeKind::Outside,
-            );
-            let image_ecran = if let Some((_, image, _)) = &archive {
-                image.as_ref()
-            } else if self.machine.periph.display.is_enabled {
-                self.ecran.as_ref()
-            } else {
-                None
-            };
-            if let Some(texture) = image_ecran {
-                p.image(
-                    texture.id(),
-                    cadre_ecran,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                p.rect_filled(cadre_ecran, 6., Color32::BLACK);
-            }
-            if archive.is_none() && !sur_pilule {
-                let mut enfant = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("moniteur-ecran")
-                        .max_rect(cadre_ecran),
-                );
-                let rep = enfant.allocate_rect(cadre_ecran, Sense::click_and_drag());
-                if !egui::Popup::is_any_open(ui.ctx()) && rep.hovered() {
-                    for (button, command) in [
-                        (egui::PointerButton::Primary, self.souris.primaire),
-                        (egui::PointerButton::Middle, self.souris.milieu),
-                    ] {
-                        let pin = match command {
-                            crate::touches::Bouton::A => Some(Machine::BOUTON_A),
-                            crate::touches::Bouton::B => Some(Machine::BOUTON_B),
-                            crate::touches::Bouton::C => Some(Machine::BOUTON_C),
-                            crate::touches::Bouton::Molette => Some(Machine::BOUTON_MOLETTE),
-                            _ => None,
-                        };
-                        if let Some(pin) = pin {
-                            if rep.clicked_by(button) {
-                                self.presser(pin);
-                            } else if ui.ctx().input(|i| i.pointer.button_down(button))
-                                && !rep.dragged()
-                            {
-                                self.maintenir(pin);
-                            }
-                        }
-                    }
-                    let crans = crate::ui::lcd_panel::crans_defilement(ui.ctx(), true);
-                    if crans != 0 {
-                        self.tourner_molette(crans);
-                    }
-                }
-            }
+            let archive_img = archive.as_ref().map(|(_, img, _)| img.as_ref());
+            self.dessiner_ecran_carte(ui, zone, archive_img, sur_pilule, "moniteur-ecran");
         } else if let Some((_, image, _)) = &archive {
             let mut enfant = ui.new_child(egui::UiBuilder::new().id_salt("archive").max_rect(zone));
             enfant.set_clip_rect(ui.clip_rect().intersect(zone));
@@ -1622,65 +1594,11 @@ impl TamagotchiApp {
         }
 
         if outils_visibles {
-            let mut barre = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("moniteur-outils")
-                    .max_rect(pilule_zone),
-            );
-            barre.spacing_mut().item_spacing = vec2(4., 0.);
-            barre.spacing_mut().button_padding = vec2(7., 3.);
-            barre.spacing_mut().interact_size.y = 22.;
-            Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(19, 20, 34, 220))
-                .stroke((1.0f32, TRAIT))
-                .corner_radius(10)
-                .inner_margin(egui::Margin::symmetric(5, 3))
-                .show(&mut barre, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut change = false;
-                        if ui
-                            .add_enabled(
-                                self.zoom_bureau > 0.71,
-                                egui::Button::new(RichText::new("−").size(13.)),
-                            )
-                            .on_hover_text(self.i18n.t("moniteur.zoom_out"))
-                            .clicked()
-                        {
-                            self.zoom_bureau = (self.zoom_bureau - 0.15).clamp(0.7, 1.6);
-                            change = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                self.zoom_bureau < 1.59,
-                                egui::Button::new(RichText::new("+").size(13.)),
-                            )
-                            .on_hover_text(self.i18n.t("moniteur.zoom_in"))
-                            .clicked()
-                        {
-                            self.zoom_bureau = (self.zoom_bureau + 0.15).clamp(0.7, 1.6);
-                            change = true;
-                        }
-                        let libelle_ecran = RichText::new(self.i18n.t("moniteur.lcd")).size(12.);
-                        if ui
-                            .selectable_label(self.ecran_bureau, libelle_ecran)
-                            .on_hover_text(self.i18n.t(if self.ecran_bureau {
-                                "moniteur.show_shell"
-                            } else {
-                                "moniteur.screen_only"
-                            }))
-                            .clicked()
-                        {
-                            self.ecran_bureau = !self.ecran_bureau;
-                            change = true;
-                        }
-                        if change {
-                            self.retenir_la_partie();
-                        }
-                    });
-                });
+            self.dessiner_outils_console(ui, pilule_zone, "moniteur-outils");
         }
-        let mut detail = |ui: &mut Ui| {
+        let detail = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.y = 4.;
+            self.bouton_retour_coque(ui);
             ui.horizontal_wrapped(|ui| {
                 badge(
                     ui,
@@ -1720,6 +1638,173 @@ impl TamagotchiApp {
             detail(&mut enfant);
         } else {
             ui.vertical(detail);
+        }
+    }
+
+    fn survol_outils_console(&mut self, ui: &Ui, zone_survol: Rect) -> bool {
+        let maintenant = ui.input(|i| i.time);
+        let pos_pointeur = ui.input(|i| i.pointer.hover_pos());
+        let survole = !egui::Popup::is_any_open(ui.ctx())
+            && pos_pointeur.is_some_and(|p| {
+                zone_survol.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id())
+            });
+        if survole {
+            let debut = *self.espace.survol_moniteur_depuis.get_or_insert(maintenant);
+            let ecoule = maintenant - debut;
+            if ecoule < 1.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(
+                        (1.0 - ecoule).max(0.016),
+                    ));
+                false
+            } else {
+                true
+            }
+        } else {
+            self.espace.survol_moniteur_depuis = None;
+            false
+        }
+    }
+
+    fn dessiner_ecran_carte(
+        &mut self,
+        ui: &mut Ui,
+        zone: Rect,
+        archive: Option<Option<&egui::TextureHandle>>,
+        bloquer_clic: bool,
+        id_salt: &str,
+    ) {
+        let cadre_ecran = crate::ui::lcd_panel::fit_lcd(
+            zone.shrink(6.),
+            &self.machine.periph.display,
+        );
+        let p = ui.painter();
+        p.rect_filled(cadre_ecran.expand(4.), 12., Color32::from_rgb(14, 15, 26));
+        p.rect_stroke(
+            cadre_ecran.expand(4.),
+            12.,
+            Stroke::new(1.2f32, TRAIT),
+            egui::StrokeKind::Outside,
+        );
+        let image_ecran = match archive {
+            Some(img) => img,
+            None if self.machine.periph.display.is_enabled => self.ecran.as_ref(),
+            None => None,
+        };
+        if let Some(texture) = image_ecran {
+            p.image(
+                texture.id(),
+                cadre_ecran,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            p.rect_filled(cadre_ecran, 6., Color32::BLACK);
+        }
+        if archive.is_none() && !bloquer_clic {
+            let mut enfant = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(id_salt)
+                    .max_rect(cadre_ecran),
+            );
+            let rep = enfant.allocate_rect(cadre_ecran, Sense::click_and_drag());
+            if !egui::Popup::is_any_open(ui.ctx()) && rep.hovered() {
+                for (button, command) in [
+                    (egui::PointerButton::Primary, self.souris.primaire),
+                    (egui::PointerButton::Middle, self.souris.milieu),
+                ] {
+                    let pin = match command {
+                        crate::touches::Bouton::A => Some(Machine::BOUTON_A),
+                        crate::touches::Bouton::B => Some(Machine::BOUTON_B),
+                        crate::touches::Bouton::C => Some(Machine::BOUTON_C),
+                        crate::touches::Bouton::Molette => Some(Machine::BOUTON_MOLETTE),
+                        _ => None,
+                    };
+                    if let Some(pin) = pin {
+                        if rep.clicked_by(button) {
+                            self.presser(pin);
+                        } else if ui.ctx().input(|i| i.pointer.button_down(button))
+                            && !rep.dragged()
+                        {
+                            self.maintenir(pin);
+                        }
+                    }
+                }
+                let crans = crate::ui::lcd_panel::crans_defilement(ui.ctx(), true);
+                if crans != 0 {
+                    self.tourner_molette(crans);
+                }
+            }
+        }
+    }
+
+    fn dessiner_outils_console(&mut self, ui: &mut Ui, pilule_zone: Rect, id_salt: &str) {
+        let mut barre = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id_salt)
+                .max_rect(pilule_zone),
+        );
+        barre.spacing_mut().item_spacing = vec2(4., 0.);
+        barre.spacing_mut().button_padding = vec2(7., 3.);
+        barre.spacing_mut().interact_size.y = 22.;
+        Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(19, 20, 34, 220))
+            .stroke((1.0f32, TRAIT))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(5, 3))
+            .show(&mut barre, |ui| {
+                ui.horizontal(|ui| {
+                    let mut change = false;
+                    if ui
+                        .add_enabled(
+                            self.zoom_bureau > 0.71,
+                            egui::Button::new(RichText::new("−").size(13.)),
+                        )
+                        .on_hover_text(self.i18n.t("moniteur.zoom_out"))
+                        .clicked()
+                    {
+                        self.zoom_bureau = (self.zoom_bureau - 0.15).clamp(0.7, 1.6);
+                        change = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.zoom_bureau < 1.59,
+                            egui::Button::new(RichText::new("+").size(13.)),
+                        )
+                        .on_hover_text(self.i18n.t("moniteur.zoom_in"))
+                        .clicked()
+                    {
+                        self.zoom_bureau = (self.zoom_bureau + 0.15).clamp(0.7, 1.6);
+                        change = true;
+                    }
+                    let libelle_ecran = RichText::new(self.i18n.t("moniteur.lcd")).size(12.);
+                    if ui
+                        .selectable_label(self.ecran_bureau, libelle_ecran)
+                        .on_hover_text(self.i18n.t(if self.ecran_bureau {
+                            "moniteur.show_shell"
+                        } else {
+                            "moniteur.screen_only"
+                        }))
+                        .clicked()
+                    {
+                        self.ecran_bureau = !self.ecran_bureau;
+                        change = true;
+                    }
+                    if change {
+                        self.retenir_la_partie();
+                    }
+                });
+            });
+    }
+
+    fn bouton_retour_coque(&mut self, ui: &mut Ui) {
+        if self.ecran_bureau
+            && ui
+                .small_button(self.i18n.t("moniteur.show_shell"))
+                .clicked()
+        {
+            self.ecran_bureau = false;
+            self.retenir_la_partie();
         }
     }
 }
