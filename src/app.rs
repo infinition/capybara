@@ -2566,11 +2566,13 @@ impl TamagotchiApp {
                 egui::Popup::context_menu(&fond)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui|{
-                    ui.set_width((zone.width()-28.).clamp(90.,236.));
+                    ui.set_width((zone.width()-16.).clamp(278.,296.));
                     ui.spacing_mut().item_spacing=egui::vec2(5.,4.);
                     ui.spacing_mut().button_padding=egui::vec2(7.,4.);
                     ui.spacing_mut().interact_size.y=22.;
-                    egui::ScrollArea::vertical().max_height((zone.height()-24.).max(60.)).show(ui,|ui|{
+                    self.barre_menu_jeu(ui);
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height((zone.height()-62.).max(60.)).show(ui,|ui|{
                         self.menu_jeu(ui);
                     });
                 });

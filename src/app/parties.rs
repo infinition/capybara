@@ -2,7 +2,7 @@ use super::{bureau::*, *};
 use crate::emulator::{compagnon, etat::Instantane, reprises, sauvegarde};
 use egui::{vec2, RichText, Ui};
 use std::path::Path;
-const ETATS: [&str; 6] = [
+pub(super) const ETATS: [&str; 6] = [
     "save.unset",
     "save.alive",
     "save.ill",
@@ -12,10 +12,10 @@ const ETATS: [&str; 6] = [
 ];
 pub(super) struct Vue {
     pub(super) image: Option<egui::TextureHandle>,
-    note: usize,
-    scene: Option<u16>,
-    precedente: Option<u16>,
-    resume: Option<compagnon::ResumeTama>,
+    pub(super) note: usize,
+    pub(super) scene: Option<u16>,
+    pub(super) precedente: Option<u16>,
+    pub(super) resume: Option<compagnon::ResumeTama>,
 }
 pub(super) fn etat(scene: &str) -> Option<&'static str> {
     match scene {
@@ -132,7 +132,7 @@ impl TamagotchiApp {
         res
     }
 
-    fn afficher_fiche_tama(
+    pub(super) fn afficher_fiche_tama(
         &mut self,
         ui: &mut Ui,
         ctx: &Context,

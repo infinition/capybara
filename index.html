@@ -180,7 +180,7 @@ footer p{max-width:78ch;margin:0 0 12px}
     <div>
       <div class="eyebrow" data-t="hero.eyebrow">Bare-metal emulator · Sonix SNC73410</div>
       <h1>Capybara</h1>
-      <p class="lede" data-t="hero.lede">The real factory firmware of your Tamagotchi Paradise, on your computer. My Lab firmware runs too, in its own landscape shell, with an SD card backed by a folder. Not a reimplementation of the game: an ARMv7-M core written from scratch in Rust, with the undocumented SNC73410 peripherals modelled from measurement.</p>
+      <p class="lede" data-t="hero.lede">The real factory firmware of your Tamagotchi Paradise, on your computer. All editions run (including Neon Planets) along with My Lab in its own illustrated egg shell. Not a reimplementation: an ARMv7-M core written from scratch in Rust, with the undocumented SNC73410 peripherals modelled from measurement.</p>
     </div>
     <div class="device-stage">
       <div class="device">
@@ -275,28 +275,28 @@ footer p{max-width:78ch;margin:0 0 12px}
   <div class="sec-head"><span class="sec-code" data-t="code.what">WHAT</span><h2 data-t="what.h2">What it does</h2></div>
   <div class="cards">
     <div class="card">
-      <h3 data-t="card.play">Playing</h3>
-      <p data-t="card.play_b">Three buttons and a dial, from keyboard or mouse. Held keys combine, which is how you revive a character. Everything remaps, and the mapping is remembered.</p>
+      <h3 data-t="card.play">Playing &amp; game mode</h3>
+      <p data-t="card.play_b">Three buttons and a dial from keyboard, mouse or trackpad, with remappable controls. Float the console borderless on your desktop with a compact right-click menu, sticky top icon bar, Screen-only toggle and PNG/GIF/MP4 capture.</p>
     </div>
     <div class="card">
-      <h3 data-t="card.save">Saves</h3>
-      <p data-t="card.save_b">One slot per game, kept per dump. A new game leaves the previous one untouched. The clock keeps running with the window closed, like a real device left in a drawer.</p>
+      <h3 data-t="card.save">Saves &amp; recovery points</h3>
+      <p data-t="card.save_b">Per-dump save slots with live character thumbnails, stats and one-click PC clock sync. Twelve hours of minute-by-minute recovery points freeze the whole machine and let you rewind safely to the second.</p>
     </div>
     <div class="card">
-      <h3 data-t="card.rewind">Recovery points</h3>
-      <p data-t="card.rewind_b">The whole machine frozen, core and peripherals included. One point every minute, kept twelve hours, rewinding to the second.</p>
+      <h3 data-t="card.skin">Workshop &amp; shells</h3>
+      <p data-t="card.skin_b">Default illustrated shells with animated buttons and dial (Paradise shells by @katubug plus My Lab), custom PNG faceplates with downloadable exact templates, opacity and glossy clear cover sliders, plus customizable classic shells.</p>
     </div>
     <div class="card">
-      <h3 data-t="card.skin">Appearance</h3>
-      <p data-t="card.skin_b">The shell takes your own images, with a cut-out mask that replaces the silhouette. Colours, opacity, depth, shadows, layer rotation, button size and spacing.</p>
+      <h3 data-t="card.bonus">Bonus &amp; Play</h3>
+      <p data-t="card.bonus_b">Safe tools backed by automatic recovery points: Gotchi Points, instant care, revival, evolution, live species/eyes/colour editor, field swap, Item Bag, local ARC2 Lab Items with PNG studio, 22 visual Missions and Lab Log Stickers.</p>
     </div>
     <div class="card">
-      <h3 data-t="card.uart">Serial link</h3>
-      <p data-t="card.uart_b">The console's UART is modelled, with a bridge to a port on your computer at 460800 baud. Pair it with a virtual serial port tool and the transfer software talks to your console as if it were plugged in.</p>
+      <h3 data-t="card.uart">Playdate, Breed &amp; UART</h3>
+      <p data-t="card.uart_b">Link two local Paradise saves (or an instant temporary visitor copy) in one click over an in-memory virtual cable for Playdates, Breeding and Gifts, or bridge the 460800 baud UART over PTY/COM ports.</p>
     </div>
     <div class="card">
       <h3 data-t="card.web">Browser view</h3>
-      <p data-t="card.web_b">A local server publishes the screen and accepts the controls. The console can be watched and played from a phone on the same network.</p>
+      <p data-t="card.web_b">A local server publishes the screen and accepts the controls, so the console can be watched and played from a phone on the same network.</p>
     </div>
   </div>
 </section>
@@ -315,8 +315,8 @@ footer p{max-width:78ch;margin:0 0 12px}
         <tr><td data-t="state.save">Saves and recovery points</td><td><span class="chip c-done" data-t="chip.ok5">complete</span></td></tr>
         <tr><td data-t="state.sound">Sound</td><td><span class="chip c-done" data-t="chip.partial">complete</span></td></tr>
         <tr><td data-t="state.uart">Serial link</td><td><span class="chip c-done" data-t="chip.partial2">complete</span></td></tr>
-        <tr><td data-t="state.ed">Editions</td><td><span class="chip c-done" data-t="chip.ed">All editions tested (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical)</span></td></tr>
-        <tr><td data-t="state.mylab">My Lab</td><td><span class="chip c-done" data-t="chip.mylab">tested, boots and plays; SD card read-only from a local folder</span></td></tr>
+        <tr><td data-t="state.ed">Editions</td><td><span class="chip c-done" data-t="chip.ed">All editions tested (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical, Neon Planets)</span></td></tr>
+        <tr><td data-t="state.mylab">My Lab</td><td><span class="chip c-done" data-t="chip.mylab">tested, illustrated shell, folder-backed read-only SD card</span></td></tr>
       </tbody>
     </table>
   </div>
@@ -396,7 +396,7 @@ footer p{max-width:78ch;margin:0 0 12px}
     "nav.what":"Ce que c'est",
     "nav.state":"État",
     "hero.eyebrow":"Émulateur bare-metal · Sonix SNC73410",
-    "hero.lede":"Le vrai firmware d'usine de votre Tamagotchi Paradise, sur votre ordinateur. Le firmware My Lab tourne aussi, dans sa propre coque paysage, avec une carte SD adossée à un dossier. Pas une réimplémentation du jeu : un cœur ARMv7-M écrit de zéro en Rust, avec les périphériques non documentés du SNC73410 modélisés à la mesure.",
+    "hero.lede":"Le vrai firmware d'usine de votre Tamagotchi Paradise, sur votre ordinateur. Toutes les éditions tournent (y compris Neon Planets) ainsi que My Lab dans sa propre coque œuf illustrée. Pas une réimplémentation : un cœur ARMv7-M écrit de zéro en Rust, avec les périphériques non documentés du SNC73410 modélisés à la mesure.",
     "spec.mcu":"MCU",
     "spec.mcu_sub":"Cortex-M3 double cœur",
     "spec.flash":"Flash",
@@ -426,18 +426,18 @@ footer p{max-width:78ch;margin:0 0 12px}
     "need.why":"Tamagotchi Paradise est un produit toujours en vente, pas une console abandonnée. Rien ici ne remplace son achat, et rien ici ne permet d'y jouer sans elle : il faut posséder physiquement un boîtier, l'ouvrir, et lire sa propre mémoire. Ce que Capybara vous rend, c'est ce que vous avez déjà payé, sur un écran qui ne tient pas sur une pile bouton. C'est la ligne honnête, et le projet s'y tient même quand elle rend le logiciel plus difficile à prendre en main.",
     "need.body":"Capybara ne distribue aucune donnée de jeu, et ne le fera jamais. Vous fournissez un dump de la flash de votre propre console, 16 Mo, lu sur sa puce mémoire. Ce dump est chiffré, mais vous n'avez rien d'autre à trouver : Capybara en déduit la clé depuis le dump lui même, en une minute environ, et rien de cette clé n'est écrit dans le logiciel. C'est la seule façon honnête et licite de s'en servir : vous émulez la machine que vous possédez déjà.",
     "what.h2":"Ce qu'il sait faire",
-    "card.play":"Jouer",
-    "card.play_b":"Trois boutons, une molette, au clavier ou à la souris. Les touches tenues se combinent, c'est ainsi qu'on ranime un personnage. Tout se remappe et le réglage est retenu.",
-    "card.save":"Sauvegardes",
-    "card.save_b":"Un emplacement par partie, propres à chaque dump. Une nouvelle partie laisse la précédente intacte. L'horloge continue de tourner fenêtre fermée, comme un vrai boîtier rangé dans un tiroir.",
-    "card.rewind":"Points de reprise",
-    "card.rewind_b":"Toute la machine figée, cœur et périphériques compris. Un point chaque minute, gardé douze heures, et le retour en arrière à la seconde près.",
-    "card.skin":"Habillage",
-    "card.skin_b":"La coque prend vos images, avec un masque de découpe qui remplace la silhouette. Couleurs, opacité, relief, ombres, rotation du calque, taille et écartement des boutons.",
-    "card.uart":"Liaison série",
-    "card.uart_b":"L'UART de la console est modélisé, avec un pont vers un port de l'ordinateur à 460800 bauds. Appairé à un logiciel de ports virtuels, l'outil de transfert parle à votre console comme si elle était branchée.",
+    "card.play":"Jouer et mode bureau",
+    "card.play_b":"Trois boutons et une molette au clavier, à la souris ou au trackpad, avec commandes remappables. Console flottante sans bordure, menu clic droit compact à barre d'icônes fixe, mode Écran seul et captures PNG/GIF/MP4.",
+    "card.save":"Sauvegardes et reprises",
+    "card.save_b":"Emplacements par dump avec miniatures de personnages, jauges et synchronisation horloge PC en un clic. Douze heures de points de reprise minute par minute pour revenir à la seconde près.",
+    "card.skin":"Atelier et coques",
+    "card.skin_b":"Coques illustrées par défaut avec boutons et molette animés (Paradise par @katubug et My Lab), faceplates PNG personnalisées avec gabarit téléchargeable, sliders d'opacité et plaque transparente brillante, plus coques classiques.",
+    "card.bonus":"Bonus & Jeu",
+    "card.bonus_b":"Outils sûrs précédés d'un point protégé : Gotchi Points, soins, résurrection, évolution, éditeur espèce/yeux/couleurs, swap de champ, Sac d'objets, Objets Labo ARC2 locaux avec atelier PNG, 22 Missions illustrées et Carnet Labo Stickers.",
+    "card.uart":"Playdate, Breed et UART",
+    "card.uart_b":"Reliez deux sauvegardes Paradise locales (ou un visiteur temporaire prêt) en un clic par câble virtuel en mémoire pour Playdates, reproductions et cadeaux, ou utilisez le pont UART 460800 bauds (PTY/COM).",
     "card.web":"Vue navigateur",
-    "card.web_b":"Un serveur local publie l'écran et accepte les commandes. La console se regarde et se joue depuis un téléphone sur le même réseau.",
+    "card.web_b":"Un serveur local publie l'écran et accepte les commandes : la console se regarde et se joue depuis un téléphone sur le même réseau.",
     "state.h2":"Où ça en est",
     "state.intro":"Le travail n'est pas fini, et la page le dit plutôt que de le taire.",
     "state.col1":"Domaine",
@@ -457,9 +457,9 @@ footer p{max-width:78ch;margin:0 0 12px}
     "chip.ok5":"complet",
     "chip.partial":"complet",
     "chip.partial2":"complet",
-    "chip.ed":"Toutes les éditions testées (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical)",
+    "chip.ed":"Toutes les éditions testées (Land, Water, Sky, Jade Forest, White Glacier, Orange Tropical, Neon Planets)",
     "state.mylab":"My Lab",
-    "chip.mylab":"testé, démarre et se joue ; carte SD en lecture seule depuis un dossier",
+    "chip.mylab":"testé, coque illustrée, carte SD en lecture seule depuis un dossier",
     "state.note":"Derrière tout cela : le brochage, la vraie carte mémoire, le format des load tables Sonix, la dérivation de clé AES, et les seize défauts de décodage ARMv7-M trouvés en faisant tourner du vrai code. Tout a été mesuré sur le matériel, rien n'a été supposé.",
     "state.issues":"Un bug ou un comportement inattendu sur une édition ? Signalez-le sur <a href=\"https://github.com/infinition/capybara/issues\">GitHub Issues</a>.",
     "src.h2":"Compiler soi-même",
@@ -477,7 +477,7 @@ footer p{max-width:78ch;margin:0 0 12px}
     "aria.language":"语言",
     "aria.system":"操作系统",
     "hero.eyebrow":"裸机模拟器 · Sonix SNC73410",
-    "hero.lede":"在电脑上运行 Tamagotchi Paradise 的原厂固件。My Lab 固件也能运行，使用专属横向外壳，支持把本地文件夹当作 SD 卡。Capybara 不会重新实现游戏。它用 Rust 从零实现 ARMv7-M 内核，并根据真机实测模拟 SNC73410 上没有公开文档的外设。",
+    "hero.lede":"在电脑上运行 Tamagotchi Paradise 的原厂固件，现已覆盖全部版本（含 Neon Planets），同时支持带专属插画蛋壳外观与本地文件夹 SD 卡的 My Lab。程序用 Rust 从零编写 ARMv7-M 内核，所有未公开外设均基于实测建模。",
     "spec.mcu":"微控制器",
     "spec.mcu_sub":"双核 Cortex-M3",
     "spec.flash":"闪存",
@@ -511,16 +511,16 @@ footer p{max-width:78ch;margin:0 0 12px}
     "need.body":"Capybara 现在和将来都不会附带任何游戏数据。你只需准备从自己主机的存储芯片读出的 16 MiB 闪存转储。虽然转储是加密的，Capybara 可以直接从中查找密钥，通常需要约一分钟。软件本身不包含密钥。按本项目的说明，唯一正当且合法的用法是模拟你已经拥有的主机。",
     "code.what":"功能",
     "what.h2":"功能介绍",
-    "card.play":"游玩",
-    "card.play_b":"用键盘或鼠标操作三个按钮和拨轮。支持组合按键，例如复活角色时用到的组合。自定义键位会自动保存。",
-    "card.save":"存档",
-    "card.save_b":"每个转储可以有多个存档位，每个存档位保存一局游戏。开始新游戏时，之前的存档会保留。关闭窗口后，游戏时钟仍按真实时间推进。",
-    "card.rewind":"恢复点",
-    "card.rewind_b":"恢复点保存整台主机的状态，包括内核和外设。每分钟创建一个，最多保留十二小时，可回退到创建时的状态。",
-    "card.skin":"外观",
-    "card.skin_b":"可以给外壳添加自己的图片，用裁切遮罩改变轮廓，还能调整颜色、不透明度、立体感、阴影、图层旋转、按钮大小和间距。",
-    "card.uart":"串口连接",
-    "card.uart_b":"模拟器以 460800 波特将主机的 UART 桥接到电脑。macOS 和 Linux 可创建虚拟 UART，Windows 可使用配对的虚拟 COM 端口，让传输工具与主机通信。",
+    "card.play":"游玩与桌面模式",
+    "card.play_b":"支持键盘、鼠标与触控板操作三键及旋钮并可自定义键位。无边框悬浮于桌面，右键菜单顶部带有固定图标栏，支持仅画面模式及 PNG/GIF/MP4 录制。",
+    "card.save":"存档与恢复点",
+    "card.save_b":"每个存档位显示实时角色缩略图、状态与一键同步电脑时间。每分钟自动保存整机恢复点（保留 12 小时），可安全回退到任意时刻。",
+    "card.skin":"工坊与外观",
+    "card.skin_b":"默认提供带动画按键和旋钮的插画外观（Paradise 由 @katubug 绘制，含 My Lab），支持导入自定义 PNG 面板、下载精确模板、调节面板不透明度与高光透明盖板效果，并保留经典矢量外观。",
+    "card.bonus":"扩展与玩法",
+    "card.bonus_b":"每次修改前自动创建受保护恢复点：Gotchi Points、一键照料、复活、进化、物种/眼睛/配色编辑器、场地互换、道具背包、本地扫描的 ARC2 实验室道具与 PNG 工坊、22 项图示任务及实验室贴纸图鉴。",
+    "card.uart":"互动繁殖与 UART",
+    "card.uart_b":"通过内存虚拟连线一键连接本地两个 Paradise 存档（或临时就绪访客副本）进行约会、繁殖与送礼，同时保留 460800 波特 PTY/COM 串口桥接。",
     "card.web":"浏览器遥控",
     "card.web_b":"启动本地服务器后，同一网络下的手机可以通过浏览器查看画面和操控主机。",
     "code.state":"状态",
@@ -543,9 +543,9 @@ footer p{max-width:78ch;margin:0 0 12px}
     "chip.ok5":"已完成",
     "chip.partial":"已完成",
     "chip.partial2":"已完成",
-    "chip.ed":"全部版本均已测试（Land、Water、Sky、Jade Forest、White Glacier、Orange Tropical）",
+    "chip.ed":"全部版本均已测试（Land、Water、Sky、Jade Forest、White Glacier、Orange Tropical、Neon Planets）",
     "state.mylab":"My Lab",
-    "chip.mylab":"已测试，可启动和游玩；SD 卡由本地文件夹提供（只读）",
+    "chip.mylab":"已测试，配备专属插画外观，SD 卡由本地文件夹提供（只读）",
     "state.note":"引脚定义、内存映射、Sonix 加载表格式和 AES 密钥推导都来自真机实测。运行实际固件时还发现了 16 处 ARMv7-M 解码错误。",
     "state.issues":"在任何版本上发现问题或异常？欢迎在 <a href=\"https://github.com/infinition/capybara/issues\">GitHub Issues</a> 提交反馈。",
     "code.src":"源码",

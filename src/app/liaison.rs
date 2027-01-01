@@ -457,8 +457,14 @@ impl TamagotchiApp {
                         ui.add_space(6.);
 
                         if let Some(ref mut part) = self.partenaire {
+                            let lbl_dial = self.i18n.t("bonus.link_dial_btn");
                             ui.horizontal_wrapped(|ui| {
-                                for (idx, lbl) in [(0, "A"), (1, "B"), (2, "C"), (3, "Molette")] {
+                                for (idx, lbl) in [
+                                    (0, "A"),
+                                    (1, "B"),
+                                    (2, "C"),
+                                    (3, lbl_dial.as_str()),
+                                ] {
                                     let rep = ui.button(lbl);
                                     part.boutons_tenus[idx] = rep.is_pointer_button_down_on();
                                     if rep.clicked() {
