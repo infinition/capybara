@@ -128,11 +128,12 @@ impl TamagotchiApp {
     }
 
     fn appliquer_solde_flash(&mut self, apres: u32) {
-        match compagnon::modifier_points(
-            &self.machine.bus.flash.data,
-            self.machine.edition,
-            apres,
-        ) {
+        let res = if self.machine.periph.display.my_lab {
+            compagnon::modifier_points_mylab(&self.machine.bus.flash.data, apres)
+        } else {
+            compagnon::modifier_points(&self.machine.bus.flash.data, self.machine.edition, apres)
+        };
+        match res {
             Ok(modif) => {
                 let msg = self
                     .i18n
@@ -154,6 +155,12 @@ impl TamagotchiApp {
             return;
         }
         if self.machine.periph.display.my_lab {
+            let etat_lab = compagnon::inspecter_mylab(&self.machine.bus.flash.data);
+            self.carte_portefeuille_valeur(
+                ui,
+                etat_lab.as_ref().map(|e| (e.points, false)),
+                etat_lab.as_ref().map(|e| e.niveau),
+            );
             carte(ui, |ui| {
                 titre(ui, self.i18n.t("nav.bonus"));
                 info(ui, self.i18n.t("bonus.mylab_note"));
@@ -162,7 +169,11 @@ impl TamagotchiApp {
         }
 
         let etat = compagnon::inspecter(&self.machine.bus.flash.data, self.machine.edition);
-        self.carte_portefeuille(ui, etat.as_ref());
+        let source = self
+            .solde_sram()
+            .map(|s| (s, true))
+            .or_else(|| etat.as_ref().map(|e| (e.points, false)));
+        self.carte_portefeuille_valeur(ui, source, None);
         self.carte_soins(ui, etat.as_ref());
         self.carte_revivre(ui, etat.as_ref());
         self.carte_swap(ui, etat.as_ref());
@@ -172,19 +183,26 @@ impl TamagotchiApp {
         });
     }
 
-    fn carte_portefeuille(&mut self, ui: &mut egui::Ui, etat: Option<&EtatParadise>) {
+    fn carte_portefeuille_valeur(
+        &mut self,
+        ui: &mut egui::Ui,
+        source: Option<(u32, bool)>,
+        niveau_mylab: Option<u8>,
+    ) {
         carte(ui, |ui| {
             titre(ui, self.i18n.t("gp.title"));
-            let solde_direct = self.solde_sram();
-            let (n, mode_sram) = if let Some(s) = solde_direct {
-                (s, true)
-            } else if let Some(e) = etat {
-                (e.points, false)
-            } else {
+            let Some((n, mode_sram)) = source else {
                 self.espace.credit = None;
                 info(ui, self.i18n.t("gp.unavailable_all"));
                 return;
             };
+            if let Some(lvl) = niveau_mylab {
+                info(
+                    ui,
+                    self.i18n
+                        .t_args("bonus.mylab_level", &[("lvl", &lvl.to_string())]),
+                );
+            }
 
             if self.espace.credit.is_some_and(|(ancien, _)| ancien != n) {
                 self.espace.credit = None;

@@ -15,6 +15,11 @@ const SET_B: usize = 0xEFF000;
 const NEON_SETTINGS: [usize; 5] = [0xD86000, 0xD87000, 0xD88000, 0xD89000, 0xD8A000];
 const NEON_GENERATION: usize = 0xAD0;
 
+const MYLAB_SETTINGS: [usize; 5] = [0xDFB000, 0xDFC000, 0xDFD000, 0xDFE000, 0xDFF000];
+const MYLAB_GENERATION: usize = 0x04;
+const MYLAB_POINTS: usize = 0x80;
+const MYLAB_LEVEL: usize = 0x8A;
+
 pub const PLAFOND_POINTS: u32 = 99_999;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -442,6 +447,63 @@ pub fn appliquer_modif_flash(machine: &mut Machine, modif: &ModifFlash) {
     machine.cpu.oublier_le_cache();
 }
 
+#[derive(Debug, Clone)]
+pub struct EtatMyLab {
+    pub points: u32,
+    pub niveau: u8,
+}
+
+fn lire_page_mylab(flash: &[u8]) -> Option<PageActive> {
+    if flash.len() < 0x1000000 {
+        return None;
+    }
+    let mut meilleur: Option<PageActive> = None;
+    for (idx, &addr) in MYLAB_SETTINGS.iter().enumerate() {
+        let p = flash.get(addr..addr + PAGE_FLASH)?;
+        if !page_valide(p) {
+            continue;
+        }
+        let gen = lire_u32(p, MYLAB_GENERATION)?;
+        if meilleur.as_ref().is_none_or(|m| gen >= m.neon_gen) {
+            meilleur = Some(PageActive {
+                page: p.to_vec(),
+                neon_index: idx,
+                neon_gen: gen,
+            });
+        }
+    }
+    meilleur
+}
+
+/// Inspecte la sauvegarde My Lab (anneau APPDATA 0xDFB000..0xE00000, CRC-16/ARC).
+pub fn inspecter_mylab(flash: &[u8]) -> Option<EtatMyLab> {
+    let active = lire_page_mylab(flash)?;
+    let points = lire_u32(&active.page, MYLAB_POINTS)?;
+    let niveau = active.page[MYLAB_LEVEL];
+    Some(EtatMyLab { points, niveau })
+}
+
+/// Modifie le solde Gotchi Points dans la sauvegarde My Lab (anneau 5 pages).
+pub fn modifier_points_mylab(flash: &[u8], points: u32) -> Result<ModifFlash, String> {
+    if points > PLAFOND_POINTS {
+        return Err("solde hors limites".into());
+    }
+    let active = lire_page_mylab(flash)
+        .ok_or_else(|| "page de reglages My Lab absente ou invalide".to_string())?;
+    let next_gen = active
+        .neon_gen
+        .checked_add(1)
+        .ok_or_else(|| "generation My Lab saturee".to_string())?;
+    let mut page = active.page.clone();
+    ecrire_u32(&mut page, MYLAB_GENERATION, next_gen);
+    ecrire_u32(&mut page, MYLAB_POINTS, points);
+    sceller_page(&mut page);
+    let next_addr = MYLAB_SETTINGS[(active.neon_index + 1) % MYLAB_SETTINGS.len()];
+    Ok(ModifFlash {
+        pages: vec![(next_addr, page)],
+    })
+}
+
 /// Inspecte la sauvegarde Paradise presente en flash (toutes editions Paradise).
 pub fn inspecter(flash: &[u8], edition: Edition) -> Option<EtatParadise> {
     let lay = layout_pour(edition)?;
@@ -859,5 +921,29 @@ mod tests {
             // 5. Un Tama non-adulte (stade 4) ne peut pas swapper dans un champ adulte
             assert!(echanger_avec_resident(&flash, edition, 0, 0).is_err());
         }
+    }
+
+    #[test]
+    fn mylab_lit_et_modifie_les_gotchi_points() {
+        let mut flash = vec![0xFFu8; 0x1000000];
+        let mut page = vec![0u8; PAGE_FLASH];
+        ecrire_u32(&mut page, MYLAB_GENERATION, 102);
+        ecrire_u32(&mut page, MYLAB_POINTS, 450);
+        page[MYLAB_LEVEL] = 3;
+        sceller_page(&mut page);
+        flash[MYLAB_SETTINGS[2]..MYLAB_SETTINGS[2] + PAGE_FLASH].copy_from_slice(&page);
+
+        let etat = inspecter_mylab(&flash).expect("inspection My Lab doit reussir");
+        assert_eq!(etat.points, 450);
+        assert_eq!(etat.niveau, 3);
+
+        let modif = modifier_points_mylab(&flash, 88888).unwrap();
+        assert_eq!(modif.pages.len(), 1);
+        assert_eq!(modif.pages[0].0, MYLAB_SETTINGS[3]);
+        appliquer_brut(&mut flash, &modif);
+
+        let apres = inspecter_mylab(&flash).unwrap();
+        assert_eq!(apres.points, 88888);
+        assert_eq!(apres.niveau, 3);
     }
 }
