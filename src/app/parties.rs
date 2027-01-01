@@ -11,26 +11,38 @@ const ETATS: [&str; 6] = [
     "save.dead",
 ];
 pub(super) struct Vue {
-    image: Option<egui::TextureHandle>,
+    pub(super) image: Option<egui::TextureHandle>,
     note: usize,
     scene: Option<u16>,
+    precedente: Option<u16>,
 }
-fn etat(scene: &str) -> Option<&'static str> {
+pub(super) fn etat(scene: &str) -> Option<&'static str> {
     match scene {
         "EVENT_DEAD" => Some("save.dead"),
         "EVENT_DYING" => Some("save.critical"),
-        "EVENT_CURE_COLD" | "EVENT_CURE_INJURY" => Some("save.care"),
+        "EVENT_CURE_COLD" => Some("save.cold"),
+        "EVENT_CURE_INJURY" => Some("save.injury"),
+        "EVENT_RESCUE" => Some("save.care"),
+        "SYSTEM_POWERDOWN" => Some("save.off"),
+        "HOME_TAMA" | "OSEWA_GOHAN" | "OSEWA_OTEIRE" | "OSEWA_TOGETHER" | "OSEWA_HUNT"
+        | "EVENT_METAMORPHO" | "EVENT_UNCHI" => Some("save.alive"),
+        s if s.starts_with("OSEWAGAME_") => Some("save.alive"),
         "EVENT_TO_SLEEP" => Some("save.asleep"),
         "EVENT_TO_WAKE" | "EVENT_BIRTH" | "EVENT_EVOLUTION" => Some("save.alive"),
         _ => None,
     }
 }
 impl Vue {
-    fn lire(ctx: &Context, path: &Path, mut scene: Option<u16>) -> Self {
+    fn lire(
+        ctx: &Context,
+        path: &Path,
+        mut scene: Option<u16>,
+        mut precedente: Option<u16>,
+    ) -> Self {
         let image = path.with_extension("preview.png");
-        if !image.is_file() && scene.is_none() {
+        if precedente.is_none() {
             if let Ok(ancien) = Instantane::lire(path) {
-                scene = reprises::apercu(&ancien, path);
+                (scene, precedente) = reprises::apercu(&ancien, path).unzip();
             }
         }
         let note = std::fs::read_to_string(path.with_extension("note.json"))
@@ -41,6 +53,7 @@ impl Vue {
         Self {
             note,
             scene,
+            precedente,
             image: illustrations::texture(ctx, &image, 320),
         }
     }
@@ -105,6 +118,10 @@ impl TamagotchiApp {
                     }
                 }
                 if !self.emplacement_choisi.is_empty() {
+                    if ui.button(self.i18n.t("save.rename")).clicked() {
+                        self.but_de_la_saisie = ButDeLaSaisie::Renommer;
+                        self.saisie_sauvegarde = Some(self.emplacement_choisi.clone());
+                    }
                     ui.menu_button("•••", |ui| {
                         if ui.button(self.i18n.t("save.delete")).clicked() {
                             self.suppression_demandee = Some(self.emplacement_choisi.clone());
@@ -124,6 +141,7 @@ impl TamagotchiApp {
                         let v = self.espace.vues.entry(path.clone()).or_insert_with(|| Vue {
                             image: None,
                             scene: None,
+                            precedente: None,
                             note: std::fs::read_to_string(&path)
                                 .ok()
                                 .and_then(|s| serde_json::from_str::<usize>(&s).ok())
@@ -216,12 +234,15 @@ impl TamagotchiApp {
             let fichier = &point.fichier;
             let visible = ui.next_widget_position().y < ui.clip_rect().max.y + 200.
                 && ui.next_widget_position().y > ui.clip_rect().min.y - 200.;
-            if (self.espace.images || visible) && !self.espace.vues.contains_key(&path) {
-                if !ancien_charge || point.scene.is_some() {
-                    self.espace
-                        .vues
-                        .insert(path.clone(), Vue::lire(ui.ctx(), &path, point.scene));
-                    ancien_charge |= point.scene.is_none();
+            if (self.espace.images || self.espace.secours || visible)
+                && !self.espace.vues.contains_key(&path)
+            {
+                if !ancien_charge || point.precedente.is_some() {
+                    self.espace.vues.insert(
+                        path.clone(),
+                        Vue::lire(ui.ctx(), &path, point.scene, point.precedente),
+                    );
+                    ancien_charge |= point.precedente.is_none();
                 } else {
                     ui.ctx().request_repaint();
                 }
@@ -235,6 +256,9 @@ impl TamagotchiApp {
             {
                 continue;
             }
+            if self.espace.secours && !self.espace.vues.contains_key(&path) {
+                continue;
+            }
             presents += 1;
             let scene = self
                 .espace
@@ -242,7 +266,16 @@ impl TamagotchiApp {
                 .get(&path)
                 .and_then(|v| v.scene)
                 .or(point.scene)
-                .and_then(|id| self.table_scenes.as_ref()?.nom(id))
+                .and_then(|id| {
+                    self.table_scenes.as_ref()?.observation(
+                        id,
+                        self.espace
+                            .vues
+                            .get(&path)
+                            .and_then(|v| v.precedente)
+                            .or(point.precedente),
+                    )
+                })
                 .and_then(etat);
             let exclu = matches!(scene, Some("save.dead" | "save.critical"))
                 || self
@@ -257,6 +290,7 @@ impl TamagotchiApp {
             let suggere = self.espace.secours
                 && !candidat
                 && (point.protege
+                    || scene == Some("save.alive")
                     || self
                         .espace
                         .vues

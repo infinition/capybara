@@ -154,6 +154,7 @@ enum ButDeLaSaisie {
     /// Ouvre un emplacement neuf : la flash revient a l'image du dump et la
     /// console redemarre dessus.
     PartieNeuve,
+    Renommer,
 }
 
 pub struct TamagotchiApp {
@@ -1176,6 +1177,12 @@ impl TamagotchiApp {
         partage.motif = [palette.motif.r(), palette.motif.g(), palette.motif.b()];
     }
 
+    fn scene_actuelle(&self) -> Option<&str> {
+        if self.machine.periph.display.my_lab { return None; }
+        let (id, avant) = crate::emulator::scenes::lire(&self.machine.bus.sram.data, self.machine.edition)?;
+        self.table_scenes.as_ref()?.observation(id, Some(avant))
+    }
+
     /// Rapport d'etat copiable, pour signaler un blocage sans capture d'ecran.
     fn diagnostic(&self) -> String {
         let n = &self.machine.cpu.nvic;
@@ -1191,6 +1198,7 @@ impl TamagotchiApp {
         // Le nom que le firmware donne lui meme a la scene. Un numero seul ne
         // dit rien, et il change d'une edition a l'autre : la table est lue
         // dans l'image chargee, jamais codee en dur.
+        let position = 0x1800_0000 + crate::emulator::scenes::position(self.machine.edition) as u32;
         let nom_scene = |numero: u32| -> String {
             if numero == 0xFFFF {
                 return "(aucune)".to_string();
@@ -1236,10 +1244,10 @@ impl TamagotchiApp {
             self.machine.cpu.regs.primask,
             self.machine.periph.display.trames,
             self.historique.len(),
-            etat(0x1800_1BF4),
-            nom_scene(etat(0x1800_1BF4)),
-            etat(0x1800_1BF6),
-            nom_scene(etat(0x1800_1BF6)),
+            etat(position),
+            nom_scene(etat(position)),
+            etat(position + 2),
+            nom_scene(etat(position + 2)),
             {
                 // Niveau reel de chaque broche de commande, avec sa direction.
                 // Une entree se lit haute au repos ; si elle est declaree en
@@ -1774,87 +1782,73 @@ impl TamagotchiApp {
         });
     }
 
-    fn dessiner_la_saisie(&mut self, ctx: &Context) {
-        let Some(mut nom) = self.saisie_sauvegarde.clone() else {
+    fn renommer(&mut self, nom: String) {
+        use crate::emulator::sauvegarde as saves;
+        let Some(emp) = self.machine.empreinte.clone() else { return; };
+        let avant = &self.emplacement_choisi;
+        if self.machine.sauvegarde_active.as_ref() != Some(&saves::chemin(&emp, avant))
+            || self.machine.ecrire_sauvegarde().is_err() {
+            self.espace.erreur = Some(self.i18n.t("save.renamefailed"));
             return;
-        };
-        let mut ouverte = true;
+        }
+        if let Err(e) = saves::renommer_emplacement(&saves::dossier_du_dump(&emp), avant, &nom) {
+            self.espace.erreur = Some(self.i18n.t(if e.kind()==std::io::ErrorKind::AlreadyExists {
+                "save.exists"
+            } else { "save.renamefailed" }));
+            return;
+        }
+        self.machine.sauvegarde_active = Some(saves::chemin(&emp, &nom));
+        self.reprises.ouvrir(saves::dossier_reprises(&emp, &nom));
+        self.espace.vues.clear();
+        self.espace.confirmation = None;
+        saves::retenir_emplacement(&emp, &nom);
+        self.emplacement_choisi = nom;
+        self.rafraichir_emplacements();
+        self.retenir_la_partie();
+    }
+
+    fn dessiner_la_saisie(&mut self, ctx: &Context) {
+        use ButDeLaSaisie::*;
+        let Some(mut nom) = self.saisie_sauvegarde.take() else { return; };
         let mut valider = false;
         let mut annuler = false;
-        let titre = match self.but_de_la_saisie {
-            ButDeLaSaisie::EnregistrerSous => self.i18n.choisir("Nouvelle sauvegarde", "Save as"),
-            ButDeLaSaisie::PartieNeuve => self.i18n.choisir("Nouvelle partie", "New game"),
-        };
-        egui::Window::new(titre)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .open(&mut ouverte)
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new(self.i18n.choisir("Nom de la partie", "Game name")).small());
-                let champ = ui.add(
-                    egui::TextEdit::singleline(&mut nom)
-                        .hint_text(self.i18n.choisir("ma partie", "my game"))
-                        .desired_width(200.0),
-                );
-                champ.request_focus();
-                if champ.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    valider = true;
-                }
-                if self.but_de_la_saisie == ButDeLaSaisie::PartieNeuve {
-                    ui.label(
-                        egui::RichText::new(self.i18n.choisir(
-                            "La console repart a neuf et la partie s'enregistrera ici.",
-                            "The console starts over and the game will be saved here.",
-                        ))
-                        .small(),
-                    );
-                }
-                let existe = self.emplacements.iter().any(|e| *e == nettoyer_nom(&nom));
-                if existe {
-                    ui.label(
-                        egui::RichText::new(self.i18n.choisir(
-                            "Ce nom existe deja, il sera ouvert tel quel.",
-                            "This name already exists and will be opened as-is.",
-                        ))
-                            .small()
-                            .color(egui::Color32::from_rgb(220, 200, 90)),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !nettoyer_nom(&nom).is_empty(),
-                            egui::Button::new(self.i18n.choisir("Creer", "Create")),
-                        )
-                        .clicked()
-                    {
-                        valider = true;
-                    }
-                    if ui.button(self.i18n.choisir("Annuler", "Cancel")).clicked() {
-                        annuler = true;
-                    }
-                });
+        let titre = self.i18n.t(match self.but_de_la_saisie {
+            EnregistrerSous => "save.dup",
+            PartieNeuve => "home.new",
+            Renommer => "save.rename",
+        });
+        let modal = egui::Modal::new(egui::Id::new("slot-name")).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width()-60.).clamp(110.,300.));
+            ui.heading(titre);
+            ui.label(self.i18n.t("save.name"));
+            let champ = ui.add(egui::TextEdit::singleline(&mut nom).char_limit(64).desired_width(ui.available_width()));
+            if !champ.has_focus() { champ.request_focus(); }
+            let propre = nettoyer_nom(&nom);
+            let existe = self.emplacements.iter().any(|e| e.eq_ignore_ascii_case(&propre))
+                || propre.eq_ignore_ascii_case(&self.emplacement_choisi);
+            let valide = !propre.is_empty() && !existe && propre == nom.trim();
+            if !propre.is_empty() && existe && nom != self.emplacement_choisi {
+                ui.label(self.i18n.t("save.exists"));
+            } else if propre != nom.trim() {
+                ui.label(self.i18n.t("save.invalid"));
+            } else if self.but_de_la_saisie == Renommer {
+                ui.label(self.i18n.t("save.renamehint"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                let cle = if self.but_de_la_saisie == Renommer {"save.rename"} else {"save.create"};
+                valider = ui.add_enabled(valide, egui::Button::new(self.i18n.t(cle))).clicked()
+                    || (valide && ui.input(|i|i.key_pressed(egui::Key::Enter)));
+                annuler = ui.button(self.i18n.t("save.cancel")).clicked();
             });
-
+        });
         if valider {
             let propre = nettoyer_nom(&nom);
-            self.saisie_sauvegarde = None;
-            if !propre.is_empty() {
-                match self.but_de_la_saisie {
-                    // Attacher l'etat en cours a un emplacement neuf.
-                    ButDeLaSaisie::EnregistrerSous => {
-                        self.creer_emplacement_depuis_partie_courante(propre)
-                    }
-                    // Ouvrir un emplacement neuf remet la flash a l'image du
-                    // dump et redemarre la console : c'est deja une partie
-                    // neuve, il n'y a rien a fermer ni a recharger.
-                    ButDeLaSaisie::PartieNeuve => self.ouvrir_emplacement(propre),
-                }
+            match self.but_de_la_saisie {
+                EnregistrerSous => self.creer_emplacement_depuis_partie_courante(propre),
+                PartieNeuve => self.ouvrir_emplacement(propre),
+                Renommer => self.renommer(propre),
             }
-        } else if annuler || !ouverte {
-            self.saisie_sauvegarde = None;
-        } else {
+        } else if !annuler && !modal.should_close() {
             self.saisie_sauvegarde = Some(nom);
         }
     }
@@ -2838,9 +2832,11 @@ impl eframe::App for TamagotchiApp {
             // Les points de reprise, eux, sont horodates et ecrits sur le
             // disque : un par minute, elagues avec l'age.
             if let Some(table) = self.table_scenes.as_ref().filter(|_| !self.machine.periph.display.my_lab) {
-                let mem = &self.machine.bus.sram;
-                let id = u16::from_le_bytes([mem.read_u8(0x1bf4),mem.read_u8(0x1bf5)]);
-                if let Some(nom) = table.nom(id) { self.reprises.surveiller(nom, table); }
+                if let Some((id, avant)) = crate::emulator::scenes::lire(&self.machine.bus.sram.data, self.machine.edition) {
+                    if let Some(nom) = table.observation(id, Some(avant)) {
+                        self.reprises.surveiller(nom, table);
+                    }
+                }
             }
             self.reprises.suivre(&self.machine);
             // Sans cela l'interface ne se redessine qu'aux evenements, et

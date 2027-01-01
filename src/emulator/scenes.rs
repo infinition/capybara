@@ -32,8 +32,9 @@ impl TableScenes {
     /// ramenent pas a des offsets et rien ne correspond.
     pub fn reperer(flash: &[u8], xip_base: u32) -> Option<Self> {
         let decalage = (xip_base & 0x00FF_FFFF) as usize;
-        let adresse =
-            |off: usize| -> Option<u32> { off.checked_sub(decalage).map(|d| 0x1000_0000 + d as u32) };
+        let adresse = |off: usize| -> Option<u32> {
+            off.checked_sub(decalage).map(|d| 0x1000_0000 + d as u32)
+        };
         let mot = |o: usize| -> u32 {
             if o + 4 <= flash.len() {
                 u32::from_le_bytes([flash[o], flash[o + 1], flash[o + 2], flash[o + 3]])
@@ -120,7 +121,10 @@ impl TableScenes {
                 noms.get(&p).cloned().unwrap_or_default()
             })
             .collect();
-        Some(Self { base: adresse(base_off)?, noms })
+        Some(Self {
+            base: adresse(base_off)?,
+            noms,
+        })
     }
 
     /// Le nom d'une scene, sans le prefixe `PSID_` qui n'apprend rien.
@@ -130,4 +134,54 @@ impl TableScenes {
             .map(|n| n.strip_prefix("PSID_").unwrap_or(n))
             .filter(|n| !n.is_empty())
     }
+}
+
+/// Les versions Paradise ne placent pas toutes la scène au même endroit.
+pub fn position(edition: super::Edition) -> usize {
+    match edition {
+        super::Edition::Neon => 0x136c,
+        _ => 0x1bf4,
+    }
+}
+
+pub fn lire(sram: &[u8], edition: super::Edition) -> Option<(u16, u16)> {
+    let pos = position(edition);
+    let mot = |i| Some(u16::from_le_bytes(sram.get(i..i + 2)?.try_into().ok()?));
+    Some((mot(pos)?, mot(pos + 4)?))
+}
+
+impl TableScenes {
+    /// La veille coupe l'écran, sans changer l'état du personnage.
+    pub fn observation(&self, scene: u16, precedente: Option<u16>) -> Option<&str> {
+        let nom = self.nom(scene)?;
+        if nom == "SYSTEM_POWERDOWN" {
+            if let Some(avant @ ("EVENT_DEAD" | "EVENT_DYING" | "EVENT_TO_SLEEP")) =
+                precedente.and_then(|id| self.nom(id))
+            {
+                return Some(avant);
+            }
+        }
+        Some(nom)
+    }
+}
+
+#[test]
+fn scenes_neon_et_veille() {
+    use super::Edition;
+    let mut ram = vec![0; 0x2000];
+    ram[0x136c] = 117;
+    ram[0x1370] = 77;
+    ram[0x1bf4] = 30;
+    assert_eq!(lire(&ram, Edition::Neon), Some((117, 77)));
+    assert_eq!(lire(&ram, Edition::Earth), Some((30, 0)));
+    assert_eq!(lire(&[], Edition::Neon), None);
+    let mut table = TableScenes {
+        base: 0,
+        noms: vec![String::new(); 118],
+    };
+    table.noms[117] = "PSID_SYSTEM_POWERDOWN".into();
+    table.noms[77] = "PSID_EVENT_DEAD".into();
+    assert_eq!(table.observation(117, Some(77)), Some("EVENT_DEAD"));
+    assert_eq!(table.observation(117, Some(30)), Some("SYSTEM_POWERDOWN"));
+    assert_eq!(table.observation(239, None), None);
 }

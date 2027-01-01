@@ -31,6 +31,8 @@ pub struct PointDeReprise {
     #[serde(default)]
     pub scene: Option<u16>,
     #[serde(default)]
+    pub precedente: Option<u16>,
+    #[serde(default)]
     pub protege: bool,
 }
 
@@ -207,15 +209,40 @@ impl Journal {
         let Some(dir) = &self.dossier else {
             return;
         };
-        let candidat = self.points.iter_mut().rev().find(|p| {
-            !p.fichier.starts_with("importe-")
-                && !matches!(
-                    p.scene.and_then(|id| table.nom(id)),
-                    Some("EVENT_DYING" | "EVENT_DEAD" | "VIEWER_GHOST")
-                )
-        });
-        if let Some(point) = candidat.filter(|p| !p.protege) {
-            point.protege = true;
+        let mut modifie = false;
+        for p in self.points.iter_mut().rev() {
+            if p.fichier.starts_with("importe-") {
+                continue;
+            }
+            let chemin = dir.join(&p.fichier);
+            if p.precedente.is_none() {
+                let Ok(ancien) = Instantane::lire(&chemin) else {
+                    continue;
+                };
+                (p.scene, p.precedente) = apercu(&ancien, &chemin).unzip();
+                modifie = true;
+            }
+            if matches!(
+                p.scene.and_then(|id| table.observation(id, p.precedente)),
+                None | Some("EVENT_DYING" | "EVENT_DEAD" | "VIEWER_GHOST")
+            ) {
+                continue;
+            }
+            if p.protege {
+                break;
+            }
+            if std::fs::read_to_string(chemin.with_extension("note.json"))
+                .ok()
+                .as_deref()
+                == Some("\"save.dead\"")
+            {
+                continue;
+            }
+            p.protege = true;
+            modifie = true;
+            break;
+        }
+        if modifie {
             self.ecrire_index(dir);
         }
         if scene == "EVENT_DEAD" {
@@ -273,13 +300,14 @@ impl Journal {
         if ecrire_nouveau(&etat, &dossier.join(&fichier)).is_err() {
             return;
         }
-        let scene = apercu(&etat, &dossier.join(&fichier));
+        let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
         self.points.push(PointDeReprise {
             protege: false,
             quand,
             cycles: etat.cycles,
             fichier,
             scene,
+            precedente,
         });
         self.elaguer(&dossier);
         self.ecrire_index(&dossier);
@@ -299,13 +327,14 @@ impl Journal {
         if ecrire_nouveau(&etat, &dossier.join(&fichier)).is_err() {
             return false;
         }
-        let scene = apercu(&etat, &dossier.join(&fichier));
+        let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
         self.points.push(PointDeReprise {
             protege: false,
             quand,
             cycles: etat.cycles,
             fichier,
             scene,
+            precedente,
         });
         self.derniere_prise = Some(std::time::Instant::now());
         self.ecrire_index(&dossier);
@@ -332,13 +361,14 @@ impl Journal {
             rand::random::<u64>()
         );
         ecrire_nouveau(&etat, &dossier.join(&fichier)).map_err(|e| e.to_string())?;
-        let scene = apercu(&etat, &dossier.join(&fichier));
+        let (scene, precedente) = apercu(&etat, &dossier.join(&fichier)).unzip();
         self.points.push(PointDeReprise {
             protege: false,
             quand,
             cycles: etat.cycles,
             fichier,
             scene,
+            precedente,
         });
         self.points.sort_by_key(|p| p.quand);
         self.ecrire_index(&dossier);
@@ -446,6 +476,7 @@ mod tests {
             protege: false,
             quand,
             scene: None,
+            precedente: None,
             cycles: 0,
             fichier: String::new(),
         }
@@ -529,7 +560,7 @@ fn ecrire_nouveau(etat: &Instantane, chemin: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
+pub fn apercu(etat: &Instantane, chemin: &Path) -> Option<(u16, u16)> {
     let d = &etat.periph.display;
     if d.is_enabled {
         if let Ok(frame) = crate::capture::CaptureFrame::from_rgb565(
@@ -545,9 +576,10 @@ pub fn apercu(etat: &Instantane, chemin: &Path) -> Option<u16> {
     if d.my_lab {
         return None;
     }
-    Some(u16::from_le_bytes(
-        etat.sram.get(0x1bf4..0x1bf6)?.try_into().ok()?,
-    ))
+    super::scenes::lire(
+        &etat.sram,
+        super::Edition::depuis_le_nom(Path::new(&etat.firmware)),
+    )
 }
 
 fn retirer(dossier: &Path, fichier: &str) {

@@ -752,3 +752,56 @@ pub fn emplacements(empreinte: &str) -> Vec<String> {
     noms.sort();
     noms
 }
+
+/// Déplace ensemble la partie et son historique. En cas d'échec, la machine
+/// reste attachée au fichier d'origine.
+pub fn renommer_emplacement(racine: &Path, avant: &str, apres: &str) -> std::io::Result<()> {
+    use std::{fs,io::{Error,ErrorKind}};
+    for nom in [avant,apres] {
+        if nom.is_empty() || nom.contains(['/', '\\', ':']) || nom == "." || nom == ".."
+            || nom.trim() != nom || nom.ends_with('.') {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+    }
+    let fichier = |nom:&str| racine.join(format!("{nom}.{EXTENSION}"));
+    let points = |nom:&str| racine.join("reprises").join(nom);
+    if !fichier(avant).is_file() {return Err(ErrorKind::NotFound.into());}
+    if avant==apres {return Ok(());}
+    if fichier(apres).try_exists()? || points(apres).try_exists()? {
+        return Err(ErrorKind::AlreadyExists.into());
+    }
+    let journal = points(avant).try_exists()?;
+    if journal {
+        if !fs::symlink_metadata(points(avant))?.is_dir(){return Err(ErrorKind::InvalidInput.into());}
+        fs::rename(points(avant),points(apres))?;
+    }
+    if let Err(e) = fs::rename(fichier(avant),fichier(apres)){
+        if journal && fs::rename(points(apres),points(avant)).is_err(){
+            return Err(Error::from(ErrorKind::Other));
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[test]
+fn renommer_conserve_les_points_et_refuse_les_collisions() {
+    use std::fs;
+    let racine = std::env::temp_dir().join(format!("capybara-nom-{:016x}",rand::random::<u64>()));
+    let fichier = |nom:&str| racine.join(format!("{nom}.{EXTENSION}"));
+    fs::create_dir_all(racine.join("reprises/partie")).unwrap();
+    fs::write(fichier("partie"),[1,2,3]).unwrap();
+    fs::write(racine.join("reprises/partie/index.json"),b"[]").unwrap();
+    fs::write(racine.join("reprises/partie/deces"),[]).unwrap();
+    fs::write(fichier("autre"),[9]).unwrap();
+    for cible in ["../x","..","", "autre"] {
+        assert!(renommer_emplacement(&racine, "partie",cible).is_err());
+    }
+    assert_eq!(fs::read(fichier("autre")).unwrap(),[9]);
+    renommer_emplacement(&racine,"partie","Mon été").unwrap();
+    assert!(!fichier("partie").exists());
+    assert_eq!(fs::read(fichier("Mon été")).unwrap(),[1,2,3]);
+    assert!(racine.join("reprises/Mon été/deces").is_file());
+    assert!(racine.join("reprises/Mon été/index.json").is_file());
+    fs::remove_dir_all(racine).unwrap();
+}
