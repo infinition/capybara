@@ -438,7 +438,46 @@ impl TamagotchiApp {
                 self.carte_visites_paradise(ui, etat.as_ref());
             }
             4 => {
-                self.carte_missions_paradise(ui, ctx, etat.as_ref());
+                let nb_m = etat
+                    .as_ref()
+                    .map(|e| e.missions.iter().filter(|m| m.complete).count())
+                    .unwrap_or(0);
+                let carnet_etat = compagnon::lire_carnet_labo(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    &self.espace.catalogue.carnet,
+                );
+                let (nb_book, tot_book) = carnet_etat
+                    .as_ref()
+                    .map(|v| (v.iter().filter(|(_, u)| *u).count(), v.len()))
+                    .unwrap_or((0, self.espace.catalogue.carnet.len()));
+                ui.horizontal_wrapped(|ui| {
+                    let lbl_m = self
+                        .i18n
+                        .t_args("bonus.subtab_missions", &[("n", &nb_m.to_string())]);
+                    let lbl_b = self.i18n.t_args(
+                        "bonus.subtab_book",
+                        &[("done", &nb_book.to_string()), ("total", &tot_book.to_string())],
+                    );
+                    if ui
+                        .selectable_label(self.espace.missions_sous_onglet == 0, lbl_m)
+                        .clicked()
+                    {
+                        self.espace.missions_sous_onglet = 0;
+                    }
+                    if ui
+                        .selectable_label(self.espace.missions_sous_onglet == 1, lbl_b)
+                        .clicked()
+                    {
+                        self.espace.missions_sous_onglet = 1;
+                    }
+                });
+                ui.add_space(6.);
+                if self.espace.missions_sous_onglet == 0 {
+                    self.carte_missions_paradise(ui, ctx, etat.as_ref());
+                } else {
+                    self.carte_carnet_labo_paradise(ui, ctx, etat.as_ref(), carnet_etat.as_deref());
+                }
             }
             _ => {
                 self.carte_horloge_paradise(ui, etat.as_ref());
@@ -1712,7 +1751,7 @@ impl TamagotchiApp {
         });
     }
 
-    fn ouvrir_atelier_arc2(&mut self, ctx: &Context, octets: &[u8]) {
+    fn ouvrir_atelier_arc2(&mut self, ctx: &Context, octets: &[u8], slot_cible: Option<usize>) {
         let fr = self.i18n.language() == Language::Fr;
         let Some(obj) = catalogue::analyser_objet_arc2_lang(octets, fr) else {
             self.espace.erreur = Some(self.i18n.t("bonus.arc2_invalid"));
@@ -1736,6 +1775,7 @@ impl TamagotchiApp {
         let prix_vente = if obj.prix_vente == 65535 { 0 } else { obj.prix_vente };
         self.espace.atelier_arc2 = AtelierArc2 {
             ouvert: true,
+            slot_cible,
             base_octets: obj.octets,
             nom: obj.nom,
             prix_achat,
@@ -1902,18 +1942,28 @@ impl TamagotchiApp {
                 }
 
                 ui.add_space(10.);
-                let mut installer = false;
+                let mut installer_nouveau = false;
+                let mut mettre_a_jour_slot = false;
                 let mut exporter = false;
+                let slot_edite = self.espace.atelier_arc2.slot_cible;
                 ui.horizontal_wrapped(|ui| {
-                    if bouton(ui, self.i18n.t("bonus.arc2_install_custom")) {
-                        installer = true;
+                    if bouton(ui, self.i18n.t("bonus.arc2_install_new")) {
+                        installer_nouveau = true;
+                    }
+                    if let Some(s) = slot_edite {
+                        let lbl = self
+                            .i18n
+                            .t_args("bonus.arc2_update_slot", &[("slot", &(s + 1).to_string())]);
+                        if ui.button(lbl).clicked() {
+                            mettre_a_jour_slot = true;
+                        }
                     }
                     if ui.button(self.i18n.t("bonus.arc2_export_bin")).clicked() {
                         exporter = true;
                     }
                 });
 
-                if installer || exporter {
+                if installer_nouveau || mettre_a_jour_slot || exporter {
                     let fr = self.i18n.language() == Language::Fr;
                     let remp: Vec<(usize, image::RgbaImage)> = self
                         .espace
@@ -1931,12 +1981,14 @@ impl TamagotchiApp {
                         fr,
                     ) {
                         Ok(obj) => {
-                            if installer {
+                            if installer_nouveau || mettre_a_jour_slot {
                                 let nom = obj.nom.clone();
+                                let cible = if mettre_a_jour_slot { slot_edite } else { None };
                                 match compagnon::installer_objet_arc2(
                                     &self.machine.bus.flash.data,
                                     self.machine.edition,
                                     &obj,
+                                    cible,
                                 ) {
                                     Ok(m) => {
                                         self.espace.icones_arc2.clear();
@@ -1998,6 +2050,7 @@ impl TamagotchiApp {
                                         &self.machine.bus.flash.data,
                                         self.machine.edition,
                                         &obj,
+                                        None,
                                     ) {
                                         Ok(m) => {
                                             self.espace.icones_arc2.clear();
@@ -2029,7 +2082,7 @@ impl TamagotchiApp {
             } else {
                 ui.add_space(6.);
                 let mut a_retirer: Option<usize> = None;
-                let mut a_editer_slot: Option<usize> = None;
+                let mut a_editer_slot: Option<(usize, usize)> = None;
                 let lbl_retirer = self.i18n.t("bonus.remove");
                 let lbl_custom = self.i18n.t("bonus.arc2_customize");
                 ui.horizontal_wrapped(|ui| {
@@ -2086,7 +2139,7 @@ impl TamagotchiApp {
                                     ui.add_space(6.);
                                     ui.horizontal_wrapped(|ui| {
                                         if ui.small_button(&lbl_custom).clicked() {
-                                            a_editer_slot = Some(slot.adresse);
+                                            a_editer_slot = Some((slot.slot, slot.adresse));
                                         }
                                         if ui.small_button(&lbl_retirer).clicked() {
                                             a_retirer = Some(slot.slot);
@@ -2096,9 +2149,9 @@ impl TamagotchiApp {
                             });
                     }
                 });
-                if let Some(addr) = a_editer_slot {
+                if let Some((slot_idx, addr)) = a_editer_slot {
                     if let Some(slice) = self.machine.bus.flash.data.get(addr..addr + 0x4000).map(|s| s.to_vec()) {
-                        self.ouvrir_atelier_arc2(ctx, &slice);
+                        self.ouvrir_atelier_arc2(ctx, &slice, Some(slot_idx));
                     }
                 }
                 if let Some(s) = a_retirer {
@@ -2293,7 +2346,7 @@ impl TamagotchiApp {
 
             if let Some(idx) = a_personnaliser {
                 let octets = self.espace.arc2_locaux[idx].objet.octets.clone();
-                self.ouvrir_atelier_arc2(ctx, &octets);
+                self.ouvrir_atelier_arc2(ctx, &octets, None);
             }
             if let Some(idx) = a_installer {
                 let obj = self.espace.arc2_locaux[idx].objet.clone();
@@ -2302,6 +2355,7 @@ impl TamagotchiApp {
                     &self.machine.bus.flash.data,
                     self.machine.edition,
                     &obj,
+                    None,
                 ) {
                     Ok(m) => {
                         self.espace.icones_arc2.clear();
@@ -2540,6 +2594,169 @@ impl TamagotchiApp {
                 ) {
                     Ok(m) => {
                         let msg = self.i18n.t("bonus.missions_done");
+                        self.appliquer_modif_compagnon(m, msg, false);
+                    }
+                    Err(err) => self.espace.erreur = Some(err),
+                }
+            }
+        });
+    }
+
+    fn carte_carnet_labo_paradise(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &Context,
+        etat: Option<&EtatParadise>,
+        carnet: Option<&[(catalogue::EntreeCarnet, bool)]>,
+    ) {
+        carte(ui, |ui| {
+            let (Some(e), Some(entrees)) = (etat, carnet) else {
+                titre(ui, self.i18n.t("bonus.book_title"));
+                info(ui, self.i18n.t("bonus.no_save"));
+                return;
+            };
+            let total = entrees.len();
+            let done = entrees.iter().filter(|(_, u)| *u).count();
+            ui.horizontal_wrapped(|ui| {
+                titre(
+                    ui,
+                    format!("{} ({done}/{total})", self.i18n.t("bonus.book_title")),
+                );
+                if done < total && ui.button(self.i18n.t("bonus.book_unlock_all")).clicked() {
+                    let tous: Vec<(usize, usize, bool)> =
+                        entrees.iter().map(|(c, _)| (c.bit, c.viewed, true)).collect();
+                    match compagnon::modifier_carnet_labo(
+                        &self.machine.bus.flash.data,
+                        self.machine.edition,
+                        &tous,
+                    ) {
+                        Ok(m) => {
+                            let msg = self.i18n.t("bonus.book_updated");
+                            self.appliquer_modif_compagnon(m, msg, false);
+                        }
+                        Err(err) => self.espace.erreur = Some(err),
+                    }
+                }
+            });
+            info(ui, self.i18n.t("bonus.book_desc"));
+
+            // Filtre par champ / planete.
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(
+                        self.espace.filtre_carnet_champ == 0,
+                        self.i18n.t("bonus.cat_all"),
+                    )
+                    .clicked()
+                {
+                    self.espace.filtre_carnet_champ = 0;
+                }
+                for (i, nom_champ) in e.noms_champs.iter().enumerate() {
+                    if ui
+                        .selectable_label(self.espace.filtre_carnet_champ == i + 1, *nom_champ)
+                        .clicked()
+                    {
+                        self.espace.filtre_carnet_champ = i + 1;
+                    }
+                }
+            });
+            ui.add_space(8.);
+
+            let filtre = self.espace.filtre_carnet_champ;
+            let liste: Vec<(catalogue::EntreeCarnet, bool, String)> = entrees
+                .iter()
+                .filter(|(c, _)| filtre == 0 || c.champ + 1 == filtre)
+                .map(|&(c, u)| (c, u, self.espace.catalogue.nom_personnage(c.id)))
+                .collect();
+
+            let largeur = ui.available_width();
+            let gap = 10.0_f32;
+            let cols = ((largeur + gap) / 142.).floor().clamp(2., 5.) as usize;
+            let carte_w = ((largeur - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+                .max(118.)
+                .floor();
+            let lbl_ok = self.i18n.t("bonus.book_unlocked");
+            let lbl_lock = self.i18n.t("bonus.book_locked");
+            let mut bascule: Option<(usize, usize, bool)> = None;
+
+            for ligne in liste.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (entry, debloque, nom) in ligne {
+                        let tex = self.portrait_texture(ctx, entry.id, 0);
+                        let bord = if *debloque {
+                            egui::Stroke::new(1.3_f32, egui::Color32::from_rgb(106, 206, 152))
+                        } else {
+                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 52, 74))
+                        };
+                        let rep = egui::Frame::new()
+                            .fill(egui::Color32::from_rgb(30, 27, 43))
+                            .stroke(bord)
+                            .corner_radius(12.)
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width((carte_w - 18.).max(100.));
+                                ui.vertical_centered(|ui| {
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgb(19, 17, 29))
+                                        .corner_radius(10.)
+                                        .inner_margin(egui::Margin::same(6))
+                                        .show(ui, |ui| {
+                                            if let Some(t) = tex {
+                                                let tint = if *debloque {
+                                                    egui::Color32::WHITE
+                                                } else {
+                                                    egui::Color32::from_rgba_unmultiplied(110, 108, 130, 145)
+                                                };
+                                                ui.add(
+                                                    egui::Image::new((t.id(), vec2(48., 48.)))
+                                                        .tint(tint),
+                                                );
+                                            } else {
+                                                ui.allocate_exact_size(
+                                                    vec2(48., 48.),
+                                                    egui::Sense::hover(),
+                                                );
+                                            }
+                                        });
+                                    ui.add_space(5.);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(nom).strong().size(11.5),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(format!("{nom} (#{})", entry.id));
+                                    ui.label(
+                                        egui::RichText::new(if *debloque { &lbl_ok } else { &lbl_lock })
+                                            .size(10.5)
+                                            .color(if *debloque {
+                                                egui::Color32::from_rgb(124, 214, 162)
+                                            } else {
+                                                egui::Color32::from_rgb(142, 138, 168)
+                                            }),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if rep.clicked() {
+                            bascule = Some((entry.bit, entry.viewed, !*debloque));
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+
+            if let Some((bit, viewed, val)) = bascule {
+                match compagnon::modifier_carnet_labo(
+                    &self.machine.bus.flash.data,
+                    self.machine.edition,
+                    &[(bit, viewed, val)],
+                ) {
+                    Ok(m) => {
+                        let msg = self.i18n.t("bonus.book_updated");
                         self.appliquer_modif_compagnon(m, msg, false);
                     }
                     Err(err) => self.espace.erreur = Some(err),

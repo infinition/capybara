@@ -64,6 +64,12 @@ pub struct Habillage {
     pub fichier: String,
     #[serde(default)]
     pub papier: Cadrage,
+    /// Opacite du papier de faceplate importe (0.0 = transparent, 1.0 = opaque).
+    #[serde(default = "un")]
+    pub papier_opacite: f32,
+    /// Effet plaque plastique transparente brillante posee sur la faceplate (0.0..=1.0).
+    #[serde(default)]
+    pub papier_brillance: f32,
 
     /// Nom du fichier du masque de decoupe. Vide, c'est la fenetre transparente
     /// de la console qui donne la forme.
@@ -222,6 +228,8 @@ impl Default for Habillage {
         Self {
             fichier: String::new(),
             papier: Cadrage::default(),
+            papier_opacite: 1.0,
+            papier_brillance: 0.0,
             masque: String::new(),
             masque_cadrage: Cadrage::default(),
             coque_fichier: String::new(),
@@ -459,25 +467,109 @@ pub fn composer(
     cadrage: &Cadrage,
     masque: Option<(&image::RgbaImage, &Cadrage)>,
 ) -> egui::ColorImage {
+    composer_papier(papier, cadrage, masque, 1.0, 0.0)
+}
+
+/// Calcule un reflet realiste de plaque plastique transparente brillante
+/// (reflets diagonaux, eclat superieur et leger biseau brillant) puis compose
+/// la couche verre par-dessus le papier avec l'opacite demandee.
+fn appliquer_plaque_brillante(
+    papier_rgba: Option<[u8; 4]>,
+    mask_alpha: u8,
+    biseau: f32,
+    px: f32,
+    py: f32,
+    opacite: f32,
+    brillance: f32,
+) -> egui::Color32 {
+    let op = opacite.clamp(0.0, 1.0);
+    let br = brillance.clamp(0.0, 1.0);
+    let m = mask_alpha as f32 / 255.0;
+
+    let (mut dst_r, mut dst_g, mut dst_b, mut dst_a) = match papier_rgba {
+        Some(c) => (
+            c[0] as f32,
+            c[1] as f32,
+            c[2] as f32,
+            (c[3] as f32 / 255.0) * op * m,
+        ),
+        None => (0.0, 0.0, 0.0, 0.0),
+    };
+
+    if br > 0.001 {
+        // Coordonnee diagonale orientee haut-gauche -> bas-droite.
+        let diag = px * 0.72 + py * 0.69;
+        // Bande speculaire principale (bord superieur net, fondu doux vers le bas).
+        let bande_principale = if (-0.30..0.06).contains(&diag) {
+            let t = (diag + 0.30) / 0.36;
+            let montee = (t * 6.0).clamp(0.0, 1.0);
+            let descente = (1.0 - t).powf(1.35);
+            montee * descente * 0.42
+        } else {
+            0.0
+        };
+        // Fine seconde bande lumineuse parallele (effet double vitrage acrylique).
+        let bande_fine = if (0.14..0.24).contains(&diag) {
+            let t = (diag - 0.14) / 0.10;
+            (t * std::f32::consts::PI).sin().powf(1.5) * 0.22
+        } else {
+            0.0
+        };
+        // Eclat doux dans le quart superieur gauche.
+        let dx = px + 0.16;
+        let dy = py + 0.22;
+        let eclat = (-(dx * dx + dy * dy) / 0.075).exp() * 0.24;
+        // Leger voile acrylique du haut vers le bas + arete lumineuse en bordure.
+        let voile_haut = (0.5 - py).clamp(0.0, 1.0).powf(1.8) * 0.14;
+        let arete = biseau * 0.28;
+
+        let alpha_verre = ((bande_principale + bande_fine + eclat + voile_haut + arete) * br * m)
+            .clamp(0.0, 0.86);
+
+        if alpha_verre > 0.001 {
+            // Teinte blanche tres legerement bleutee comme du polycarbonate clair.
+            let (sr, sg, sb) = (248.0_f32, 252.0_f32, 255.0_f32);
+            let out_a = alpha_verre + dst_a * (1.0 - alpha_verre);
+            if out_a > 1e-4 {
+                dst_r = (sr * alpha_verre + dst_r * dst_a * (1.0 - alpha_verre)) / out_a;
+                dst_g = (sg * alpha_verre + dst_g * dst_a * (1.0 - alpha_verre)) / out_a;
+                dst_b = (sb * alpha_verre + dst_b * dst_a * (1.0 - alpha_verre)) / out_a;
+                dst_a = out_a;
+            }
+        }
+    }
+
+    if dst_a <= 1e-4 {
+        return egui::Color32::TRANSPARENT;
+    }
+    egui::Color32::from_rgba_unmultiplied(
+        dst_r.round().clamp(0.0, 255.0) as u8,
+        dst_g.round().clamp(0.0, 255.0) as u8,
+        dst_b.round().clamp(0.0, 255.0) as u8,
+        (dst_a * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+pub fn composer_papier(
+    papier: &image::RgbaImage,
+    cadrage: &Cadrage,
+    masque: Option<(&image::RgbaImage, &Cadrage)>,
+    opacite: f32,
+    brillance: f32,
+) -> egui::ColorImage {
     let cote = COTE_COMPOSE;
     let mut pixels = vec![egui::Color32::TRANSPARENT; cote * cote];
     for y in 0..cote {
         for x in 0..cote {
-            // Position dans le repere de la coque, de moins un demi a un demi.
             let px = x as f32 / cote as f32 - 0.5;
             let py = y as f32 / cote as f32 - 0.5;
 
             let alpha = match masque {
                 Some((masque, cadrage_masque)) => match echantillonner(masque, px, py, cadrage_masque) {
                     Some(c) => {
-                        // Le noir laisse passer. On prend la clarte, moyenne
-                        // simple des trois composantes, et on l'inverse.
-                        let clarte =
-                            (c[0] as u32 + c[1] as u32 + c[2] as u32) / 3;
-                        let opacite = 255u32.saturating_sub(clarte);
-                        // Le masque peut lui meme etre transparent : ce qui est
-                        // transparent ne laisse rien passer.
-                        (opacite * c[3] as u32 / 255) as u8
+                        let clarte = (c[0] as u32 + c[1] as u32 + c[2] as u32) / 3;
+                        let opacite_m = 255u32.saturating_sub(clarte);
+                        (opacite_m * c[3] as u32 / 255) as u8
                     }
                     None => 0,
                 },
@@ -486,11 +578,12 @@ pub fn composer(
             if alpha == 0 {
                 continue;
             }
-            let Some(c) = echantillonner(papier, px, py, cadrage) else {
+            let sample = echantillonner(papier, px, py, cadrage);
+            if sample.is_none() && brillance <= 0.001 {
                 continue;
-            };
-            let a = (alpha as u32 * c[3] as u32 / 255) as u8;
-            pixels[y * cote + x] = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a);
+            }
+            pixels[y * cote + x] =
+                appliquer_plaque_brillante(sample, alpha, 0.0, px, py, opacite, brillance);
         }
     }
     egui::ColorImage {
@@ -501,16 +594,21 @@ pub fn composer(
 }
 
 /// Cuit un papier de faceplate personnalise en utilisant directement le canal
-/// alpha d'un masque carre (ex. ouverture exacte d'une coque illustree).
+/// alpha d'un masque carre (ex. ouverture exacte d'une coque illustree),
+/// avec opacite reglable et reflet de plaque transparente brillante.
 pub fn composer_avec_masque_alpha(
     papier: &image::RgbaImage,
     cadrage: &Cadrage,
     masque_alpha: &image::RgbaImage,
+    opacite: f32,
+    brillance: f32,
 ) -> egui::ColorImage {
     let cote = COTE_COMPOSE;
     let mw = masque_alpha.width().max(1);
     let mh = masque_alpha.height().max(1);
     let mut pixels = vec![egui::Color32::TRANSPARENT; cote * cote];
+    let step_x = (mw / 96).max(1);
+    let step_y = (mh / 96).max(1);
     for y in 0..cote {
         let my = ((y as f32 + 0.5) / cote as f32 * mh as f32)
             .min((mh - 1) as f32) as u32;
@@ -523,11 +621,24 @@ pub fn composer_avec_masque_alpha(
             }
             let px = x as f32 / cote as f32 - 0.5;
             let py = y as f32 / cote as f32 - 0.5;
-            let Some(c) = echantillonner(papier, px, py, cadrage) else {
+            let sample = echantillonner(papier, px, py, cadrage);
+            if sample.is_none() && brillance <= 0.001 {
                 continue;
+            }
+            // Detecte le bord superieur/gauche du masque pour un fin biseau brillant.
+            let biseau = if brillance > 0.001 {
+                let haut = masque_alpha.get_pixel(mx, my.saturating_sub(step_y))[3];
+                let gauche = masque_alpha.get_pixel(mx.saturating_sub(step_x), my)[3];
+                if haut < 128 || gauche < 128 {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
             };
-            let a = (alpha as u32 * c[3] as u32 / 255) as u8;
-            pixels[y * cote + x] = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a);
+            pixels[y * cote + x] =
+                appliquer_plaque_brillante(sample, alpha, biseau, px, py, opacite, brillance);
         }
     }
     egui::ColorImage {

@@ -86,6 +86,24 @@ impl TamagotchiApp {
             let (c, r) = cadrage_reglable(ui, &mut self.fond.papier, self.i18n.choisir("papier", "paper"), &self.i18n);
             change |= c;
             recomposer |= r;
+            let op_c = ui
+                .add(
+                    egui::Slider::new(&mut self.fond.papier_opacite, 0.0..=1.0)
+                        .text(self.i18n.t("look.faceplate_opacity"))
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                )
+                .changed();
+            let br_c = ui
+                .add(
+                    egui::Slider::new(&mut self.fond.papier_brillance, 0.0..=1.0)
+                        .text(self.i18n.t("look.faceplate_gloss"))
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                )
+                .changed();
+            if op_c || br_c {
+                change = true;
+                recomposer = true;
+            }
         }
 
         // --- le masque, qui decoupe ce papier la
@@ -604,6 +622,24 @@ impl TamagotchiApp {
                 );
                 change |= c;
                 recomposer |= r;
+                let op_c = ui
+                    .add(
+                        egui::Slider::new(&mut self.fond.papier_opacite, 0.0..=1.0)
+                            .text(self.i18n.t("look.faceplate_opacity"))
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    )
+                    .changed();
+                let br_c = ui
+                    .add(
+                        egui::Slider::new(&mut self.fond.papier_brillance, 0.0..=1.0)
+                            .text(self.i18n.t("look.faceplate_gloss"))
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                    )
+                    .changed();
+                if op_c || br_c {
+                    change = true;
+                    recomposer = true;
+                }
             }
             ui.separator();
         }

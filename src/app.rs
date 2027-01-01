@@ -1745,12 +1745,20 @@ impl TamagotchiApp {
 
         self.fond_texture = charger(&self.fond.fichier).map(|papier| {
             let image = if let Some(ref mask_alpha) = masque_faceplate {
-                fond::composer_avec_masque_alpha(&papier, &self.fond.papier, mask_alpha)
+                fond::composer_avec_masque_alpha(
+                    &papier,
+                    &self.fond.papier,
+                    mask_alpha,
+                    self.fond.papier_opacite,
+                    self.fond.papier_brillance,
+                )
             } else {
-                fond::composer(
+                fond::composer_papier(
                     &papier,
                     &self.fond.papier,
                     masque.as_ref().map(|m| (m, &self.fond.masque_cadrage)),
+                    self.fond.papier_opacite,
+                    self.fond.papier_brillance,
                 )
             };
             ctx.load_texture("papier_coque", image, egui::TextureOptions::LINEAR)

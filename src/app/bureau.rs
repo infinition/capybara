@@ -45,6 +45,7 @@ pub(super) enum ActionBonus {
 #[derive(Default)]
 pub(super) struct AtelierArc2 {
     pub ouvert: bool,
+    pub slot_cible: Option<usize>,
     pub base_octets: Vec<u8>,
     pub nom: String,
     pub prix_achat: u16,
@@ -78,6 +79,8 @@ pub(super) struct Espace {
     pub action_bonus: Option<ActionBonus>,
     pub bonus_onglet: usize,
     pub objets_sous_onglet: usize,
+    pub missions_sous_onglet: usize,
+    pub filtre_carnet_champ: usize,
     pub filtre_objets: String,
     pub categorie_objets: u8,
     pub sac_seulement: bool,

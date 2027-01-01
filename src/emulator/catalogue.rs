@@ -514,10 +514,19 @@ pub struct EntreeObjet {
     pub decoration: bool,
 }
 
-/// Catalogue complet (personnages, portraits, objets) extrait a la volee du dump.
+#[derive(Debug, Clone, Copy)]
+pub struct EntreeCarnet {
+    pub id: u16,
+    pub champ: usize,
+    pub bit: usize,
+    pub viewed: usize,
+}
+
+/// Catalogue complet (personnages, portraits, objets, carnet labo) extrait a la volee du dump.
 #[derive(Default)]
 pub struct CatalogueRom {
     pub personnages: HashMap<u16, EntreePersonnage>,
+    pub carnet: Vec<EntreeCarnet>,
     pub objets: Vec<EntreeObjet>,
     pub objets_par_id: HashMap<u16, usize>,
     pub noms_objets: HashMap<u16, String>,
@@ -690,6 +699,85 @@ impl CatalogueRom {
                     decalage_bouche,
                 },
             );
+        }
+
+        // 2c. Carnet Labo / Microscope (Lab Stickers : 66 entrees Gen1/Jade/Gen3, 64 sur Neon).
+        if est_neon {
+            for field in 0..3usize {
+                let Some(ptr) = u32_le(rom, 0xB0A28 + 8 * field) else {
+                    continue;
+                };
+                let Some(cnt) = u32_le(rom, 0xB0A2C + 8 * field).map(|v| v as usize) else {
+                    continue;
+                };
+                let attendu = if field == 0 { 22 } else { 21 };
+                if cnt != attendu {
+                    continue;
+                }
+                let Some(off) = ptr.checked_sub(0x1000_0000).map(|d| d as usize + 0x11000) else {
+                    continue;
+                };
+                if off + cnt * 2 > rom.len() {
+                    continue;
+                }
+                let from = 0x94 + 4 * field;
+                for index in 0..cnt {
+                    if let Some(cid) = u16_le(rom, off + index * 2) {
+                        let bit = from * 8 + index;
+                        self.carnet.push(EntreeCarnet {
+                            id: cid,
+                            champ: field,
+                            bit,
+                            viewed: bit + 128,
+                        });
+                    }
+                }
+            }
+        } else {
+            let gen1 = matches!(
+                edition,
+                Edition::Land | Edition::Water | Edition::Sky | Edition::Earth
+            );
+            let gen3 = matches!(edition, Edition::Tropics | Edition::Glacier);
+            // Dans la table ROM (offset +14), les champs sont indexes a partir de 1 :
+            // 1=Land, 2=Water, 3=Sky, 4=Forest, 5=Tropical, 6=Glacier.
+            let champs_rom: [u16; 3] = if gen1 {
+                [1, 2, 3]
+            } else if gen3 {
+                [5, 6, 4]
+            } else {
+                [1, 2, 4]
+            };
+            for (field, &rom_fld) in champs_rom.iter().enumerate() {
+                let groupe: Vec<u16> = chars_bruts
+                    .iter()
+                    .filter(|(_, _, _, st, fld, _)| *st >= 3 && *fld == rom_fld)
+                    .map(|(id, _, _, _, _, _)| *id)
+                    .collect();
+                if groupe.len() != 22 {
+                    continue;
+                }
+                let from = if gen1 {
+                    0x88
+                } else if gen3 {
+                    0x94 + 4 * field
+                } else {
+                    0x88 + 4 * field
+                };
+                for (index, &cid) in groupe.iter().enumerate() {
+                    let bit = if gen1 {
+                        from * 8 + (cid as usize % 1000)
+                    } else {
+                        from * 8 + index
+                    };
+                    self.carnet.push(EntreeCarnet {
+                        id: cid,
+                        champ: field,
+                        bit,
+                        viewed: bit + 128,
+                    });
+                }
+            }
         }
 
         // 3. Table des objets (table 9, lignes de 46 octets, id 5000..=8999).
@@ -1709,10 +1797,13 @@ mod tests {
                     }
                 }
                 println!(
-                    "  portraits_ok={ok_portraits}/{} sample={:?}",
+                    "  portraits_ok={ok_portraits}/{} carnet={} sample={:?}",
                     ids.len(),
+                    cat.carnet.len(),
                     ids.iter().take(5).map(|&id| (id, cat.nom_personnage(id))).collect::<Vec<_>>()
                 );
+                let attendu_carnet = if ed == Edition::Neon { 64 } else { 66 };
+                assert_eq!(cat.carnet.len(), attendu_carnet, "{fichier}: taille carnet labo inattendue");
                 assert!(ok_portraits > ids.len() / 2, "{fichier}: trop peu de portraits decodes ({ok_portraits}/{})", ids.len());
             }
         }

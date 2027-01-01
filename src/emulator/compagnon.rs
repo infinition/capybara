@@ -1768,6 +1768,46 @@ fn appliquer_mission_page(page: &mut [u8], lay: &Layout, index: usize, complete:
     }
 }
 
+pub fn lire_carnet_labo(
+    flash: &[u8],
+    edition: Edition,
+    entrees: &[catalogue::EntreeCarnet],
+) -> Option<Vec<(catalogue::EntreeCarnet, bool)>> {
+    let lay = layout_pour(edition)?;
+    let active = lire_page_active(flash, lay)?;
+    Some(
+        entrees
+            .iter()
+            .copied()
+            .map(|e| (e, bit_page(&active.page, e.bit)))
+            .collect(),
+    )
+}
+
+/// Debloque ou verrouille une ou plusieurs vignettes du Carnet Labo / Microscope (Lab Stickers).
+pub fn modifier_carnet_labo(
+    flash: &[u8],
+    edition: Edition,
+    changements: &[(usize, usize, bool)],
+) -> Result<ModifFlash, String> {
+    let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
+    if !table_valide(flash, lay) {
+        return Err("table flash non reconnue".into());
+    }
+    let active = lire_page_active(flash, lay)
+        .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
+    let mut page = active.page.clone();
+    for &(bit, viewed, debloque) in changements {
+        definir_bit_page(&mut page, bit, debloque);
+        if !debloque {
+            definir_bit_page(&mut page, viewed, false);
+        }
+    }
+    let mut modif = ModifFlash { pages: Vec::new() };
+    modif.ajouter_page_reglages(lay, &active, page)?;
+    Ok(modif)
+}
+
 pub fn modifier_missions(
     flash: &[u8],
     edition: Edition,
@@ -1867,6 +1907,7 @@ pub fn installer_objet_arc2(
     flash: &[u8],
     edition: Edition,
     objet: &ObjetArc2,
+    slot_cible: Option<usize>,
 ) -> Result<ModifFlash, String> {
     let lay = layout_pour(edition).ok_or_else(|| "edition non prise en charge".to_string())?;
     if !table_valide(flash, lay) {
@@ -1876,24 +1917,29 @@ pub fn installer_objet_arc2(
         .ok_or_else(|| "page de reglages absente ou invalide".to_string())?;
     let mut page = active.page.clone();
 
-    let mut cible = None;
-    for slot in 0..ARC2_SLOTS {
-        let occ = (page[lay.arc2_bitmap + (slot >> 3)] & (1 << (slot & 7))) != 0;
-        let addr = lay.arc2_start + slot * TAILLE_RECORD;
-        if occ {
-            if let Some(ex) = flash
-                .get(addr..addr + TAILLE_RECORD)
-                .and_then(catalogue::analyser_objet_arc2)
-            {
-                if ex.id == objet.id {
-                    cible = Some(slot);
+    let cible = if let Some(s) = slot_cible {
+        if s >= ARC2_SLOTS {
+            return Err("slot ARC2 invalide".into());
+        }
+        Some(s)
+    } else {
+        let chk_nouveau = objet.octets.get(4..8);
+        let mut premier_libre = None;
+        let mut meme_archive = None;
+        for slot in 0..ARC2_SLOTS {
+            let occ = (page[lay.arc2_bitmap + (slot >> 3)] & (1 << (slot & 7))) != 0;
+            let addr = lay.arc2_start + slot * TAILLE_RECORD;
+            if occ {
+                if chk_nouveau.is_some() && flash.get(addr + 4..addr + 8) == chk_nouveau {
+                    meme_archive = Some(slot);
                     break;
                 }
+            } else if premier_libre.is_none() {
+                premier_libre = Some(slot);
             }
-        } else if cible.is_none() {
-            cible = Some(slot);
         }
-    }
+        meme_archive.or(premier_libre)
+    };
     let slot = cible.ok_or_else(|| "les 40 emplacements ARC2 sont pleins".to_string())?;
     let addr = lay.arc2_start + slot * TAILLE_RECORD;
     page[lay.arc2_bitmap + (slot >> 3)] |= 1 << (slot & 7);
