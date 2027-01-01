@@ -7,6 +7,8 @@ cargo build --release --locked --target aarch64-apple-darwin
 APP="$ROOT/target/macos/Capybara.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/aarch64-apple-darwin/release/capybara "$APP/Contents/MacOS/capybara"
+cp assets/fonts/OFL.txt "$APP/Contents/Resources/Nunito-OFL.txt"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 python3 - "$APP" <<'PY'
 import pathlib, plistlib, re, sys
 version = re.search(r'^version\s*=\s*"([^"]+)"', pathlib.Path('Cargo.toml').read_text(), re.M)[1]
