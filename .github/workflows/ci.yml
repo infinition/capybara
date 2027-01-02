@@ -1,0 +1,87 @@
+name: CI
+
+# Chaque poussee sur main et chaque demande de fusion passent les tests sur
+# les trois plateformes publiees, avant la release plutot qu'a sa sortie.
+# Les exemples sont compiles aussi : rien d'autre ne les construit, et une
+# sonde cassee ne se verrait qu'a son prochain usage.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Meme garde-fou que la release : aucun dump, sauvegarde ni cle suivis.
+  donnees:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aucune donnee de console suivie par git
+        run: |
+          set -e
+          if git ls-files | grep -iE '\.bin$|\.tamastate$|\.tamasave$|cle-device'; then
+            echo "Fichier interdit suivi par git"
+            exit 1
+          fi
+          echo "Aucun fichier interdit"
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Les memes bibliotheques que pour la release Linux.
+      - name: Bibliotheques systeme
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libxkbcommon-dev \
+            libwayland-dev libxcb1-dev libx11-dev libxrandr-dev \
+            libxi-dev libxcursor-dev
+
+      # Les tests qui demandent un dump lisent SONIX_DUMPS et SONIX_DEVICE_KEY,
+      # absents ici : ils passent sans rien verifier.
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Exemples
+        run: cargo build --locked --examples
+
+  # Le coeur no_std du portage H717 compile les sources du processeur et de
+  # la memoire de l'emulateur : une modification de l'un peut casser l'autre.
+  h717:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ports/h717/core
+
+      - name: Tests du coeur
+        run: cargo test --locked --manifest-path ports/h717/core/Cargo.toml
+
+      - name: Tests du coeur avec le recompilateur
+        run: cargo test --locked --manifest-path ports/h717/core/Cargo.toml --features recomp
