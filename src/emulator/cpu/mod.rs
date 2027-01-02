@@ -1,6 +1,8 @@
 #[cfg(not(feature = "embedded"))]
 mod blocs;
 #[cfg(not(feature = "embedded"))]
+mod noyaux;
+#[cfg(not(feature = "embedded"))]
 mod ops;
 pub mod disasm;
 pub mod nvic;
@@ -338,7 +340,16 @@ impl Cpu {
             }
             #[cfg(not(feature = "embedded"))]
             if self.blocs_actifs && self.regs.itstate == 0 {
-                let (debut, fin) = self.blocs.trouver(pc, bus, periph);
+                let (debut, fin, noyau) = self.blocs.trouver(pc, bus, periph);
+                // Des tours entiers d'une boucle reconnue, d'un coup. Ils ne
+                // franchissent jamais un entretien des peripheriques.
+                if let Some(noyau) = noyau {
+                    let faites = self.executer_noyau(noyau, bus, periph, budget - n);
+                    if faites != 0 {
+                        n += faites;
+                        continue;
+                    }
+                }
                 // Un bloc plus long que ce qui reste du budget passe par le
                 // chemin d'une instruction a la fois.
                 if fin > debut && (fin - debut) as u32 <= budget - n {

@@ -15,6 +15,7 @@
 //! PRAM, revision de la flash, base XIP) et les adresses guettees n'ont pas
 //! change : ils sont alors tous oublies d'un coup.
 
+use super::noyaux::{self, Noyau};
 use super::ops::{decoder, Op};
 use crate::emulator::mmu::MemoryBus;
 use crate::emulator::peripherals::Peripherals;
@@ -41,6 +42,9 @@ pub(super) struct Traduite {
 /// Une entree de l'index : `pc` impair marque une place vide. `debut == fin`
 /// note une adresse ou aucun bloc n'est possible (instruction IT en tete, code
 /// hors des memoires de code), pour ne pas retenter a chaque passage.
+/// Les deux bits hauts de `fin` notent la tete d'une boucle reconnue (voir
+/// `noyaux`), pour garder l'entree sur 12 octets ; son bloc reste traduit,
+/// pour les tours que le noyau laisse a la boucle rapide.
 #[derive(Clone, Copy)]
 struct Entree {
     pc: u32,
@@ -50,6 +54,10 @@ struct Entree {
 
 const ENTREE_VIDE: Entree = Entree { pc: u32::MAX, debut: 0, fin: 0 };
 
+/// Place du noyau dans `Entree::fin`, au-dessus de `INSTRUCTIONS_MAX`.
+const DECALAGE_NOYAU: u32 = 30;
+const _: () = assert!(INSTRUCTIONS_MAX < 1 << DECALAGE_NOYAU);
+
 pub(super) struct Blocs {
     index: Box<[Entree]>,
     /// Les instructions de tous les blocs, bout a bout.
@@ -57,6 +65,9 @@ pub(super) struct Blocs {
     /// Adresses guettees au moment de la traduction : un bloc s'arrete avant
     /// elles, il faut donc tout oublier si elles changent.
     guettes: [u32; 4],
+    /// Faux pour ne reconnaitre aucun noyau, pour comparer
+    /// (`CAPYBARA_SANS_NOYAUX`).
+    noyaux: bool,
 }
 
 impl Blocs {
@@ -65,6 +76,7 @@ impl Blocs {
             index: vec![ENTREE_VIDE; TAILLE_INDEX].into_boxed_slice(),
             instructions: Vec::new(),
             guettes: [u32::MAX; 4],
+            noyaux: std::env::var_os("CAPYBARA_SANS_NOYAUX").is_none(),
         }
     }
 
@@ -84,20 +96,26 @@ impl Blocs {
     }
 
     /// Rend les bornes, dans `instructions`, du bloc qui commence en `pc`, en
-    /// le traduisant s'il n'existe pas encore. Un intervalle vide veut dire
-    /// qu'il faut passer par le chemin d'une instruction a la fois.
+    /// le traduisant s'il n'existe pas encore, et le noyau de boucle qui
+    /// commence la s'il y en a un. Un intervalle vide veut dire qu'il faut
+    /// passer par le chemin d'une instruction a la fois.
     #[inline(always)]
-    pub fn trouver(&mut self, pc: u32, bus: &MemoryBus, periph: &Peripherals) -> (usize, usize) {
+    pub fn trouver(&mut self, pc: u32, bus: &MemoryBus, periph: &Peripherals) -> (usize, usize, Option<Noyau>) {
         let i = (pc >> 1) as usize & (TAILLE_INDEX - 1);
         let entree = self.index[i];
         if entree.pc == pc {
-            return (entree.debut as usize, entree.fin as usize);
+            let fin = entree.fin & ((1 << DECALAGE_NOYAU) - 1);
+            return (entree.debut as usize, fin as usize, Noyau::depuis_code(entree.fin >> DECALAGE_NOYAU));
         }
         self.traduire(i, pc, bus, periph)
     }
 
     #[inline(never)]
-    fn traduire(&mut self, i: usize, pc: u32, bus: &MemoryBus, periph: &Peripherals) -> (usize, usize) {
+    fn traduire(&mut self, i: usize, pc: u32, bus: &MemoryBus, periph: &Peripherals) -> (usize, usize, Option<Noyau>) {
+        // Une adresse guettee dans la boucle doit rester visible de la boucle
+        // rapide : le noyau n'est alors pas pris.
+        let noyau = noyaux::reconnaitre(pc, bus, periph)
+            .filter(|n| self.noyaux && !self.guettes.iter().any(|g| g.wrapping_sub(pc) < n.octets()));
         if self.instructions.len() + LONGUEUR_MAX > INSTRUCTIONS_MAX {
             self.vider();
         }
@@ -126,8 +144,9 @@ impl Blocs {
             }
         }
         let fin = self.instructions.len();
-        self.index[i] = Entree { pc, debut: debut as u32, fin: fin as u32 };
-        (debut, fin)
+        let code = noyau.map_or(0, Noyau::code) << DECALAGE_NOYAU;
+        self.index[i] = Entree { pc, debut: debut as u32, fin: fin as u32 | code };
+        (debut, fin, noyau)
     }
 }
 
