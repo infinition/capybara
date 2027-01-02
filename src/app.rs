@@ -211,6 +211,11 @@ pub struct TamagotchiApp {
     /// Crans de molette en attente, joues sur les deux voies de l'encodeur en
     /// temps console pendant la tranche d'emulation.
     pub encodeur: crate::molette::Encodeur,
+    /// Dossier ou enregistrer les sessions de jeu, pris dans
+    /// CAPYBARA_ENREGISTRER. Voir `emulator::enregistrement`.
+    dossier_enregistrement: Option<std::path::PathBuf>,
+    /// La session en cours d'enregistrement.
+    enregistreur: Option<crate::emulator::enregistrement::Enregistreur>,
     /// Texture de l'ecran, refaite seulement quand une trame arrive.
     pub ecran: Option<egui::TextureHandle>,
     /// Anneau d'instantanes automatiques, pour revenir avant un blocage.
@@ -548,6 +553,9 @@ impl TamagotchiApp {
             tenus_distants: std::collections::HashSet::new(),
             appuis: std::collections::HashMap::new(),
             encodeur: crate::molette::Encodeur::default(),
+            dossier_enregistrement: std::env::var_os("CAPYBARA_ENREGISTRER")
+                .map(std::path::PathBuf::from),
+            enregistreur: None,
             ecran: None,
             historique: crate::emulator::etat::Historique::default(),
             reprises: crate::emulator::reprises::Journal::default(),
@@ -1129,6 +1137,56 @@ impl TamagotchiApp {
 
     /// Applique l'etat des entrees pour l'image en cours.
     ///
+    /// Ouvre, poursuit ou referme la session enregistree, quand
+    /// CAPYBARA_ENREGISTRER nomme un dossier.
+    ///
+    /// Une session ne commence que console en marche. Elle se referme quand
+    /// l'etat a change en dehors des tranches d'execution : retour en
+    /// arriere, restauration, autre dump, ou ecriture de l'application dans
+    /// la memoire du jeu (soins automatiques, Gotchi Points). Une nouvelle
+    /// commence aussitot. Rien n'est enregistre tant qu'une console
+    /// partenaire ou le pont serie est branche : les octets qu'ils remettent
+    /// a la console ne sont pas dans l'enregistrement.
+    fn suivre_l_enregistrement(&mut self) {
+        let Some(racine) = self.dossier_enregistrement.clone() else {
+            return;
+        };
+        let possible = self.machine.is_running
+            && self.machine.firmware_path.is_some()
+            && self.partenaire.is_none()
+            && !self.uart_bridge.is_connected;
+        if let Some(e) = self.enregistreur.take() {
+            if possible && !e.rompu(&self.machine) {
+                self.enregistreur = Some(e);
+                return;
+            }
+            e.terminer(&self.machine);
+        }
+        if !possible {
+            return;
+        }
+        match crate::emulator::enregistrement::Enregistreur::demarrer(&racine, &self.machine) {
+            Ok((e, etat)) => {
+                // La console vivante repart du meme etat que la relecture.
+                self.machine.restaurer(&etat);
+                self.status_msg = Some(format!(
+                    "{} {}",
+                    self.i18n.choisir("Enregistrement dans", "Recording to"),
+                    e.dossier.display()
+                ));
+                self.enregistreur = Some(e);
+            }
+            Err(err) => {
+                self.status_msg = Some(format!(
+                    "{} : {}",
+                    self.i18n.choisir("Enregistrement impossible", "Recording failed"),
+                    err
+                ));
+                self.dossier_enregistrement = None;
+            }
+        }
+    }
+
     /// Une broche est basse tant qu'elle est tenue, ou tant que son impulsion
     /// n'est pas ecoulee. Les deux se cumulent : relacher le pointeur pendant
     /// une impulsion ne coupe pas l'appui avant terme.
@@ -1137,6 +1195,9 @@ impl TamagotchiApp {
             || !self.maintenus.is_empty()
             || self.encodeur.actif();
         if reveil_demande && self.machine.reveiller_par_broche() {
+            if let Some(e) = self.enregistreur.as_mut() {
+                e.reveil();
+            }
             self.invalider_session();
             // Le reset remet le compteur de cycles a zero. Les echeances des
             // impulsions appartenaient a l'ancien compteur et resteraient
@@ -2665,6 +2726,9 @@ impl eframe::App for TamagotchiApp {
     /// passage, la derniere sauvegarde du jeu pourrait rester en memoire.
     fn on_exit(&mut self) {
         if let Some(recorder) = &mut self.recorder { let _ = recorder.finish(); }
+        if let Some(e) = self.enregistreur.take() {
+            e.terminer(&self.machine);
+        }
         self.arreter_partenaire(true);
         self.uart_bridge.disconnect();
         let _ = self.machine.ecrire_sauvegarde();
@@ -2971,12 +3035,16 @@ impl eframe::App for TamagotchiApp {
             self.maintenir(broche);
         }
 
+        self.suivre_l_enregistrement();
         // Seul le mode temps réel suit la montre pendant une suspension.
         if let Some(duree) = self.veille.intervalle(
             std::time::SystemTime::now(), self.machine.is_running && self.vitesse == 1.0,
         ) {
             self.machine.periph.snsys.avancer_horloge(duree);
             self.ancre_allure = None;
+            if let Some(e) = self.enregistreur.as_mut() {
+                e.horloge(duree);
+            }
         }
         self.appliquer_entrees();
         // Les octets deja arrives sont remis au controleur avant sa tranche
@@ -3001,7 +3069,15 @@ impl eframe::App for TamagotchiApp {
             };
             let mut avant = self.machine.cpu.cycles;
             while (self.cycles_emules as f64) < cible && debut.elapsed() < limite {
+                // Les broches sont relues avant chaque appel : l'encodeur les
+                // change entre deux appels, pas seulement en debut d'image.
+                if let Some(e) = self.enregistreur.as_mut() {
+                    e.entrees(crate::emulator::enregistrement::masque_des_broches(&self.machine));
+                }
                 let resultat = self.machine.run_frame();
+                if let Some(e) = self.enregistreur.as_mut() {
+                    e.trame(&self.machine);
+                }
                 let apres = self.machine.cpu.cycles;
                 self.cycles_emules += avance_du_coeur(avant, apres);
                 // Les phases d'un cran durent quelques millisecondes de
@@ -3032,6 +3108,9 @@ impl eframe::App for TamagotchiApp {
                     self.note_courante = note;
                     self.note_depuis = self.machine.cpu.cycles;
                 }
+            }
+            if let Some(e) = self.enregistreur.as_mut() {
+                e.fin_de_tranche(&self.machine);
             }
             if self.maintien_auto
                 && !self.machine.periph.display.my_lab
