@@ -175,6 +175,8 @@ sh scripts/make_macos_dmg.sh
 
 Forty-nine hardware analysis probes live in `examples/`, taking `<dump.bin> <key hex>`. Tests requiring local dumps read `SONIX_DEVICE_KEY` and `SONIX_DUMPS` and skip cleanly when unset.
 
+To measure the emulation speed, `cargo run --release --example bench_scenes -- <dump.bin> <key hex> 60 3 boot+120 <point.tamastate>` times windows of console time headless and prints each as a multiple of real time, keeping the fastest of 3 runs. `boot` cold-boots the dump through first-time setup, so it needs no recovery point; `@<start s>` and `+<length s>` choose the window. Compare builds on the same computer with the same arguments.
+
 ### Support
 
 If this work is useful to you:
