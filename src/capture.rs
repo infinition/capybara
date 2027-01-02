@@ -110,8 +110,8 @@ impl Recorder {
         let worker = thread::Builder::new().name("lcd-recorder".into()).spawn(move || {
             let _cleanup = ProcessCleanup(Arc::clone(&work_process));
             let result = match format {
-                CaptureFormat::Gif => record_gif(&work_path, &work_shared),
-                CaptureFormat::Mp4 => record_mp4(&work_path, ffmpeg.as_deref().unwrap(), &work_shared, &work_process),
+                CaptureFormat::Gif => record_gif(&work_path, &work_shared, started_at),
+                CaptureFormat::Mp4 => record_mp4(&work_path, ffmpeg.as_deref().unwrap(), &work_shared, &work_process, started_at),
             };
             if let Ok(mut state) = work_shared.0.lock() {
                 state.stop = true;
@@ -206,13 +206,17 @@ impl Drop for Recorder {
     fn drop(&mut self) { self.stop(); }
 }
 
-fn frame_loop(shared: &Shared, fps: u32, mut encode: impl FnMut(&CaptureFrame) -> Result<(), String>) -> Result<(), String> {
-    let started = Instant::now();
+/// Encodes the latest frame `fps` times a second of wall time since `started`,
+/// the instant the recording began, which audio timestamps also count from.
+/// Frames still owed when a stop arrives are written before returning, so the
+/// video lasts as long as the recording ran even if the encoder fell behind,
+/// for example while ffmpeg was still starting on a busy machine.
+fn frame_loop(shared: &Shared, started: Instant, fps: u32, mut encode: impl FnMut(&CaptureFrame) -> Result<(), String>) -> Result<(), String> {
     let mut tick = 0u64;
     loop {
         let frame = {
             let state = shared.0.lock().map_err(|_| "Recording state unavailable")?;
-            if state.stop && tick > 0 { break; }
+            if state.stop && tick >= frames_owed(started, state.stopped_at, fps).max(1) { break; }
             state.frame.clone()
         };
         encode(&frame)?;
@@ -223,16 +227,20 @@ fn frame_loop(shared: &Shared, fps: u32, mut encode: impl FnMut(&CaptureFrame) -
             state = shared.1.wait_timeout(state, next.saturating_duration_since(Instant::now()))
                 .map_err(|_| "Recording state unavailable")?.0;
         }
-        if state.stop { break; }
     }
     Ok(())
 }
 
-fn record_gif(path: &Path, shared: &Shared) -> Result<(), String> {
+/// Frames covering `started` to `stopped_at`, the last one partial.
+fn frames_owed(started: Instant, stopped_at: Option<Instant>, fps: u32) -> u64 {
+    stopped_at.map_or(0, |end| (end.saturating_duration_since(started).as_secs_f64() * fps as f64).ceil() as u64)
+}
+
+fn record_gif(path: &Path, shared: &Shared, started: Instant) -> Result<(), String> {
     let mut writer = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
     let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut writer, 30);
     encoder.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| e.to_string())?;
-    let result = frame_loop(shared, 10, |frame| {
+    let result = frame_loop(shared, started, 10, |frame| {
         let rgba = image::DynamicImage::ImageRgb8(frame.scaled(4)?).into_rgba8();
         encoder.encode_frame(image::Frame::from_parts(rgba, 0, 0, image::Delay::from_numer_denom_ms(100, 1)))
             .map_err(|e| e.to_string())
@@ -344,7 +352,7 @@ impl AudioTrack {
     }
 }
 
-fn record_mp4(path: &Path, ffmpeg: &Path, shared: &Shared, process: &Process) -> Result<(), String> {
+fn record_mp4(path: &Path, ffmpeg: &Path, shared: &Shared, process: &Process, started: Instant) -> Result<(), String> {
     let temporary = RecordingTemp::new()?;
     let video_path = temporary.0.join("video.mp4");
     let audio_path = temporary.0.join("audio.wav");
@@ -372,7 +380,7 @@ fn record_mp4(path: &Path, ffmpeg: &Path, shared: &Shared, process: &Process) ->
         String::from_utf8_lossy(&tail).into_owned()
     });
     let mut video_frames = 0u64;
-    let encoded = frame_loop(shared, 30, |frame| {
+    let encoded = frame_loop(shared, started, 30, |frame| {
         audio.drain(shared)?;
         input.write_all(frame.scaled(4)?.as_raw()).map_err(|e| e.to_string())?;
         video_frames += 1;
@@ -445,6 +453,31 @@ mod tests {
         assert!(CaptureFrame::from_rgb565(2, 2, &[0], true).is_err());
         assert!(CaptureFrame::from_rgb565(2, 2, &[0xFFFF; 4], false).unwrap().rgb.iter().all(|b| *b == 0));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stalled_encoder_still_covers_the_recorded_time() {
+        // The first frame blocks the way a pipe write does while ffmpeg is
+        // still starting, and the stop arrives meanwhile.
+        let shared: Shared = Arc::new((Mutex::new(State { frame: test_frame(), stop: false, stopped_at: None, audio: VecDeque::new() }), Condvar::new()));
+        let started = Instant::now();
+        let stopper = Arc::clone(&shared);
+        let stop = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            let mut state = stopper.0.lock().unwrap();
+            state.stop = true;
+            state.stopped_at = Some(Instant::now());
+        });
+        let mut frames = 0u64;
+        frame_loop(&shared, started, 30, |_| {
+            if frames == 0 { thread::sleep(Duration::from_millis(300)); }
+            frames += 1;
+            Ok(())
+        }).unwrap();
+        stop.join().unwrap();
+        let owed = frames_owed(started, shared.0.lock().unwrap().stopped_at, 30);
+        assert!(owed >= 3, "the stop came at least 100 ms in");
+        assert_eq!(frames, owed);
     }
 
     #[test]
