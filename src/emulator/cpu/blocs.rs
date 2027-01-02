@@ -42,9 +42,9 @@ pub(super) struct Traduite {
 /// Une entree de l'index : `pc` impair marque une place vide. `debut == fin`
 /// note une adresse ou aucun bloc n'est possible (instruction IT en tete, code
 /// hors des memoires de code), pour ne pas retenter a chaque passage.
-/// Les deux bits hauts de `fin` notent la tete d'une boucle reconnue (voir
-/// `noyaux`), pour garder l'entree sur 12 octets ; son bloc reste traduit,
-/// pour les tours que le noyau laisse a la boucle rapide.
+/// Les deux bits hauts de `fin` notent la tete d'une boucle reconnue, par le
+/// code de son noyau (voir `noyaux`), pour garder l'entree sur 12 octets ; son
+/// bloc reste traduit, pour les tours que le noyau laisse a la boucle rapide.
 #[derive(Clone, Copy)]
 struct Entree {
     pc: u32,

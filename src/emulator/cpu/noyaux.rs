@@ -2,10 +2,12 @@
 //! instructions exactes, dont la boucle rapide execute des tours entiers d'un
 //! coup au lieu de les interpreter une instruction a la fois.
 //!
-//! Releve sur Jade Forest avec guest_profile, attentes du TE deja sautees, ces
-//! boucles et leurs fonctions font une large part des instructions executees :
+//! Releve sur Jade Forest avec guest_profile, attentes du TE deja sautees, les
+//! fonctions de ces boucles font une large part des instructions executees :
 //! dans une scene chargee, le decodeur RLE des images 26 %, memcpy et memset
-//! 15 % ; en jeu, 14 % et 8 %.
+//! 15 % ; en jeu, 14 % et 8 %. Les tours des boucles elles-memes, seuls pris
+//! ici, en font environ 10 % et 4 % : le reste est l'entree et la sortie de
+//! nombreux petits appels.
 //!
 //! - `Remplir` : la boucle de remplissage de `__aeabi_memset`, 32 octets par
 //!   tour, `ittt cs` puis deux `stmia` et `subscs`. Les blocs s'arretent a
@@ -25,19 +27,28 @@
 //! - quand il n'ecrit qu'en SRAM, sans effet de bord, et ne lit qu'en SRAM,
 //!   PRAM ou flash par XIP, par les lectures memes de l'interpreteur.
 //!
+//! Lectures et ecritures passent par le bus, comme celles de l'interpreteur.
 //! Sinon il rend la main sans rien faire, et la boucle passe par le chemin
 //! habituel. `CAPYBARA_SANS_NOYAUX` les coupe, pour comparer.
+//!
+//! Comme les blocs, les noyaux ne sont que dans la version de bureau : le
+//! portage embarque a sa propre avance, `Cpu::step_countdown`.
 
 use super::{thumb32::add_with_carry, Cpu};
 use crate::emulator::mmu::{map, MemoryBus};
 use crate::emulator::peripherals::Peripherals;
 
+/// Le code de chaque noyau, range dans l'index des blocs ; 0 y note
+/// l'absence de noyau.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 pub(super) enum Noyau {
-    Remplir,
-    Copier,
-    Litteral,
+    Remplir = 1,
+    Copier = 2,
+    Litteral = 3,
 }
+
+const TOUS: [Noyau; 3] = [Noyau::Remplir, Noyau::Copier, Noyau::Litteral];
 
 /// `ittt cs ; stmiacs.w r0!, {r2, r3, ip, lr} ; stmiacs.w r0!, {r2, r3, ip,
 /// lr} ; subscs.w r1, r1, #32 ; bcs.w` vers l'`ittt`.
@@ -54,7 +65,7 @@ const LITTERAL: [u16; 8] = [0xF815, 0x2B01, 0x3901, 0x4042, 0x060B, 0xF804, 0x2B
 impl Noyau {
     /// Code sur deux bits, 0 restant pour l'absence de noyau.
     pub(super) fn code(self) -> u32 {
-        self as u32 + 1
+        self as u32
     }
 
     #[inline(always)]
@@ -67,31 +78,32 @@ impl Noyau {
         }
     }
 
+    /// Les demi mots de la boucle, depuis sa tete.
+    fn motif(self) -> &'static [u16] {
+        match self {
+            Noyau::Remplir => &REMPLIR,
+            Noyau::Copier => &COPIER,
+            Noyau::Litteral => &LITTERAL,
+        }
+    }
+
     /// Longueur de la boucle en octets.
     pub(super) fn octets(self) -> u32 {
-        2 * match self {
-            Noyau::Remplir => REMPLIR.len(),
-            Noyau::Copier => COPIER.len(),
-            Noyau::Litteral => LITTERAL.len(),
-        } as u32
+        2 * self.motif().len() as u32
     }
 }
 
 /// Le noyau dont les instructions commencent en `pc`, s'il y en a un.
 pub(super) fn reconnaitre(pc: u32, bus: &MemoryBus, periph: &Peripherals) -> Option<Noyau> {
-    let suit = |motif: &[u16]| {
-        motif.iter().enumerate().all(|(i, m)| {
+    TOUS.into_iter().find(|n| {
+        n.motif().iter().enumerate().all(|(i, m)| {
             bus.fetch_pair(pc.wrapping_add(2 * i as u32), periph).is_some_and(|(w, _)| w == *m)
         })
-    };
-    [(Noyau::Remplir, &REMPLIR[..]), (Noyau::Copier, &COPIER[..]), (Noyau::Litteral, &LITTERAL[..])]
-        .into_iter()
-        .find(|(_, motif)| suit(motif))
-        .map(|(n, _)| n)
+    })
 }
 
 /// Vrai si les `n` octets depuis `adresse` sont tous en SRAM, la ou les
-/// ecritures de l'interpreteur n'ont aucun effet de bord.
+/// ecritures n'ont aucun effet de bord qui devrait arreter la boucle rapide.
 fn en_sram(bus: &MemoryBus, adresse: u32, n: u32) -> bool {
     adresse >= map::SRAM_BASE
         && adresse.checked_add(n).is_some_and(|fin| fin <= map::SRAM_END)
@@ -109,11 +121,6 @@ fn lisible(bus: &MemoryBus, adresse: u32, n: u32) -> bool {
         || (adresse >= map::ICACHE_BASE && fin <= map::ICACHE_END)
 }
 
-fn ecrire_u32(bus: &mut MemoryBus, adresse: u32, v: u32) {
-    let i = (adresse - map::SRAM_BASE) as usize;
-    bus.sram.data[i..i + 4].copy_from_slice(&v.to_le_bytes());
-}
-
 impl Cpu {
     /// Execute des tours entiers du noyau en `pc`, au plus `budget`
     /// instructions. Rend le nombre d'instructions executees, 0 si aucun tour
@@ -128,13 +135,13 @@ impl Cpu {
         let pc = self.regs.pc;
         let marge = Self::GRAIN_PERIPHERIQUES - 1 - self.cycles_en_attente.min(Self::GRAIN_PERIPHERIQUES - 1);
         let (instructions, cycles, derniere) = match noyau {
-            Noyau::Remplir => self.remplir(bus, pc, budget, marge),
+            Noyau::Remplir => self.remplir(bus, periph, pc, budget, marge),
             Noyau::Copier => self.copier(bus, periph, pc, budget, marge),
             Noyau::Litteral => self.litteral(bus, periph, pc, budget, marge),
         };
         if instructions != 0 {
             #[cfg(test)]
-            tests::PRIS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tests::PRIS.with(|p| p.set(p.get() + 1));
             self.cycles += u64::from(cycles);
             self.cycles_en_attente += cycles;
             bus.current_pc = derniere;
@@ -143,7 +150,7 @@ impl Cpu {
     }
 
     /// Rend (instructions, cycles, adresse de la derniere instruction).
-    fn remplir(&mut self, bus: &mut MemoryBus, tete: u32, budget: u32, marge: u32) -> (u32, u32, u32) {
+    fn remplir(&mut self, bus: &mut MemoryBus, periph: &mut Peripherals, tete: u32, budget: u32, marge: u32) -> (u32, u32, u32) {
         const INSTRUCTIONS: u32 = 5;
         let (mut n, mut cycles) = (0, 0);
         // `ittt cs` saute les trois suivantes si C est a zero : ce tour la
@@ -158,7 +165,7 @@ impl Cpu {
             }
             let mots = [self.regs.get_reg(2), self.regs.get_reg(3), self.regs.get_reg(12), self.regs.get_reg(14)];
             for (k, v) in mots.iter().chain(mots.iter()).enumerate() {
-                ecrire_u32(bus, dst + 4 * k as u32, *v);
+                bus.write_u32(dst + 4 * k as u32, *v, periph, &mut self.nvic);
             }
             self.regs.set_reg(0, dst + 32);
             self.soustraire(1, reste, 32);
@@ -189,7 +196,7 @@ impl Cpu {
                     *m = bus.read_u32(src + 16 * moitie + 4 * k as u32, periph, &self.nvic);
                 }
                 for (k, m) in mots.iter().enumerate() {
-                    ecrire_u32(bus, dst + 16 * moitie + 4 * k as u32, *m);
+                    bus.write_u32(dst + 16 * moitie + 4 * k as u32, *m, periph, &mut self.nvic);
                 }
             }
             for (r, m) in [3u8, 4, 12, 14].into_iter().zip(mots) {
@@ -223,7 +230,7 @@ impl Cpu {
             }
             let octet = bus.read_u8(src, periph, &self.nvic) as u32;
             let r2 = octet ^ cle;
-            bus.sram.data[(dst - map::SRAM_BASE) as usize] = r2 as u8;
+            bus.write_u8(dst, r2 as u8, periph, &mut self.nvic);
             self.regs.set_reg(2, r2);
             self.regs.set_reg(5, src + 1);
             self.regs.set_reg(4, dst + 1);
@@ -262,10 +269,17 @@ mod tests {
 
     use super::*;
     use crate::emulator::StepResult;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::cell::Cell;
 
-    /// Appels de noyau qui ont fait au moins un tour, tous tests confondus.
-    pub(super) static PRIS: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        /// Appels de noyau qui ont fait au moins un tour, sur le fil du test
+        /// qui les compte : un test voisin ne peut pas les faire monter.
+        pub(super) static PRIS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn pris() -> u64 {
+        PRIS.with(Cell::get)
+    }
 
     /// xorshift, reproductible.
     struct Alea(u64);
@@ -280,6 +294,8 @@ mod tests {
 
     const CODE: u32 = 0x2000;
     const SRAM: u32 = 0x1800_4000;
+    /// Donnees en flash, lues par la fenetre XIP (base 0).
+    const XIP: u32 = map::ICACHE_BASE + 0x1000;
 
     struct Banc {
         cpu: Cpu,
@@ -298,10 +314,15 @@ mod tests {
         for o in &mut bus.pram.data[0x4000..0x8000] {
             *o = alea.suivant() as u8;
         }
+        for o in &mut bus.flash.data[0x1000..0x4000] {
+            *o = alea.suivant() as u8;
+        }
         for (i, m) in motif.iter().enumerate() {
             let a = CODE as usize + 2 * i;
             bus.pram.data[a..a + 2].copy_from_slice(&m.to_le_bytes());
         }
+        let mut periph = Peripherals::default();
+        periph.xip.base = 0;
         let mut cpu = Cpu::new();
         for i in 0..13 {
             cpu.regs.r[i] = alea.suivant();
@@ -311,7 +332,7 @@ mod tests {
         cpu.regs.pc = CODE;
         cpu.cycles_en_attente = alea.suivant() % Cpu::GRAIN_PERIPHERIQUES;
         poser(&mut cpu, &mut alea);
-        Banc { cpu, bus, periph: Peripherals::default() }
+        Banc { cpu, bus, periph }
     }
 
     fn etat(b: &Banc) -> (Vec<u32>, u32, u8, u64, u32) {
@@ -319,31 +340,42 @@ mod tests {
         (regs, b.cpu.regs.xpsr, b.cpu.regs.itstate, b.cpu.cycles, b.cpu.cycles_en_attente)
     }
 
+    /// Une source au hasard : en SRAM, parfois chevauchant `dst`, en PRAM ou
+    /// en flash par XIP.
+    fn source(a: &mut Alea, dst: u32) -> u32 {
+        match a.suivant() % 4 {
+            0 => dst.wrapping_add(a.suivant() % 64).wrapping_sub(32),
+            1 => 0x4000 + (a.suivant() % 0x2000),
+            2 => XIP + (a.suivant() % 0x2000),
+            _ => SRAM + 0x3000 + (a.suivant() % 0x2000),
+        }
+    }
+
     /// Fait tourner la boucle jusqu'a sa sortie, en `CODE + octets`, par la
-    /// boucle rapide (noyaux compris) et par `step`, et compare. Rend vrai si
-    /// le noyau a pu faire au moins un tour depuis l'etat de depart.
+    /// boucle rapide (noyaux compris) et par `step`, et compare. La boucle
+    /// rapide recoit un budget d'instructions tire au hasard, parfois plus
+    /// court qu'un tour. Rend vrai si le noyau a pu faire au moins un tour
+    /// depuis l'etat de depart.
     fn comparer(noyau: Noyau, graine: u64, poser: &dyn Fn(&mut Cpu, &mut Alea)) -> bool {
-        let motif: &[u16] = match noyau {
-            Noyau::Remplir => &REMPLIR,
-            Noyau::Copier => &COPIER,
-            Noyau::Litteral => &LITTERAL,
-        };
         let sortie = CODE + noyau.octets();
-        let mut rapide = banc(motif, graine, poser);
-        let mut lent = banc(motif, graine, poser);
-        let mut essai = banc(motif, graine, poser);
+        let mut rapide = banc(noyau.motif(), graine, poser);
+        let mut lent = banc(noyau.motif(), graine, poser);
+        let mut essai = banc(noyau.motif(), graine, poser);
         assert_eq!(reconnaitre(CODE, &essai.bus, &essai.periph), Some(noyau));
         let utile = essai.cpu.executer_noyau(noyau, &mut essai.bus, &mut essai.periph, 1000) != 0;
 
+        let mut alea = Alea(graine.wrapping_mul(0x9E37_79B9) | 1);
         let guettes = [sortie, u32::MAX, u32::MAX, u32::MAX];
-        let pris_avant = PRIS.load(Ordering::Relaxed);
+        let pris_avant = pris();
         let mut faites_rapide = 0u64;
         for _ in 0..100_000 {
             if rapide.cpu.regs.pc == sortie {
                 break;
             }
-            let (n, fin) = rapide.cpu.executer_d_affilee(&mut rapide.bus, &mut rapide.periph, 1000, &guettes);
+            let budget = if alea.suivant() % 2 == 0 { 1 + alea.suivant() % 40 } else { 1000 };
+            let (n, fin) = rapide.cpu.executer_d_affilee(&mut rapide.bus, &mut rapide.periph, budget, &guettes);
             assert!(fin.is_none(), "{noyau:?} graine {graine}: arret a {:?}", fin.map(|f| f.1));
+            assert!(n <= budget, "{noyau:?} graine {graine}: {n} instructions pour un budget de {budget}");
             if n == 0 {
                 // Ce que ferait run_frame : une instruction par step.
                 assert!(matches!(rapide.cpu.step(&mut rapide.bus, &mut rapide.periph), StepResult::Ok(_)));
@@ -362,7 +394,7 @@ mod tests {
         assert!(rapide.bus.sram.data == lent.bus.sram.data, "{noyau:?} graine {graine}: SRAM");
         // La boucle rapide doit elle-meme passer par le noyau, pas seulement
         // l'appel direct de `essai`.
-        utile && PRIS.load(Ordering::Relaxed) > pris_avant + 1
+        utile && pris() > pris_avant + 1
     }
 
     #[test]
@@ -376,15 +408,9 @@ mod tests {
                 cpu.regs.set_reg(1, a.suivant() % 2000);
                 cpu.regs.set_flag_c(a.suivant() % 8 != 0);
             }) as u32;
-            // memcpy : source en SRAM, parfois chevauchant la destination, ou
-            // en PRAM.
             utiles[1] += comparer(Noyau::Copier, graine, &|cpu, a| {
                 let dst = SRAM + (a.suivant() % 0x2000);
-                let src = match a.suivant() % 3 {
-                    0 => dst.wrapping_add(a.suivant() % 64).wrapping_sub(32),
-                    1 => 0x4000 + (a.suivant() % 0x2000),
-                    _ => SRAM + 0x3000 + (a.suivant() % 0x2000),
-                };
+                let src = source(a, dst);
                 cpu.regs.set_reg(0, dst);
                 cpu.regs.set_reg(1, src);
                 cpu.regs.set_reg(2, a.suivant() % 2000);
@@ -393,13 +419,76 @@ mod tests {
             // bas quelconque, la cle sur 32 bits.
             utiles[2] += comparer(Noyau::Litteral, graine, &|cpu, a| {
                 let compte = if a.suivant() % 4 == 0 { a.suivant() | 1 } else { 1 + a.suivant() % 127 };
+                let dst = SRAM + (a.suivant() % 0x2000);
+                let src = source(a, dst);
                 cpu.regs.set_reg(1, compte);
-                cpu.regs.set_reg(4, SRAM + (a.suivant() % 0x2000));
-                cpu.regs.set_reg(5, if a.suivant() % 2 == 0 { SRAM + 0x3000 + (a.suivant() % 0x2000) } else { 0x4000 + (a.suivant() % 0x2000) });
+                cpu.regs.set_reg(4, dst);
+                cpu.regs.set_reg(5, src);
             }) as u32;
         }
         // Sans cela le test passerait aussi avec des noyaux jamais pris.
         assert!(utiles.iter().all(|u| *u >= 100), "tours faits par les noyaux : {utiles:?}");
+    }
+
+    #[test]
+    fn le_code_du_noyau_fait_l_aller_retour() {
+        for n in TOUS {
+            assert_eq!(Noyau::depuis_code(n.code()), Some(n));
+            assert!((1..4).contains(&n.code()));
+        }
+        assert_eq!(Noyau::depuis_code(0), None);
+    }
+
+    #[test]
+    fn le_noyau_ne_depasse_pas_le_budget() {
+        let b = || {
+            banc(&COPIER, 3, &|cpu, _| {
+                cpu.regs.set_reg(0, SRAM);
+                cpu.regs.set_reg(1, SRAM + 0x3000);
+                cpu.regs.set_reg(2, 500);
+                cpu.cycles_en_attente = 0;
+            })
+        };
+        let mut court = b();
+        assert_eq!(court.cpu.executer_noyau(Noyau::Copier, &mut court.bus, &mut court.periph, 5), 0);
+        let mut juste = b();
+        assert_eq!(juste.cpu.executer_noyau(Noyau::Copier, &mut juste.bus, &mut juste.periph, 11), 6);
+    }
+
+    #[test]
+    fn une_irq_du_dma_en_instance_reste_a_l_interpreteur() {
+        let mut b = banc(&REMPLIR, 5, &|cpu, _| {
+            cpu.regs.set_reg(0, SRAM);
+            cpu.regs.set_reg(1, 500);
+            cpu.regs.set_flag_c(true);
+            cpu.cycles_en_attente = 0;
+        });
+        b.periph.dma.irq_a_lever = true;
+        assert_eq!(b.cpu.executer_noyau(Noyau::Remplir, &mut b.bus, &mut b.periph, 1000), 0);
+        b.periph.dma.irq_a_lever = false;
+        assert_ne!(b.cpu.executer_noyau(Noyau::Remplir, &mut b.bus, &mut b.periph, 1000), 0);
+    }
+
+    #[test]
+    fn une_adresse_guettee_dans_la_boucle_la_laisse_a_l_interpreteur() {
+        // Une guette sur le premier stmia de la copie : le bloc s'arrete
+        // avant elle, et la boucle rapide doit y rendre la main apres le
+        // ldmia, sans noyau.
+        let mut b = banc(&COPIER, 9, &|cpu, _| {
+            cpu.regs.set_reg(0, SRAM);
+            cpu.regs.set_reg(1, SRAM + 0x3000);
+            cpu.regs.set_reg(2, 500);
+            cpu.cycles_en_attente = 0;
+        });
+        let guettes = [CODE + 4, u32::MAX, u32::MAX, u32::MAX];
+        // Sur un coeur neuf, une interruption est en attente jusqu'au premier
+        // step.
+        assert!(matches!(b.cpu.step(&mut b.bus, &mut b.periph), StepResult::Ok(_)));
+        b.cpu.regs.pc = CODE;
+        let avant = pris();
+        let (n, fin) = b.cpu.executer_d_affilee(&mut b.bus, &mut b.periph, 1000, &guettes);
+        assert!(fin.is_none());
+        assert_eq!((n, b.cpu.regs.pc, pris()), (1, CODE + 4, avant));
     }
 
     #[test]
@@ -416,6 +505,13 @@ mod tests {
         let mut b = banc(&COPIER, 7, &|cpu, _| {
             cpu.regs.set_reg(0, fin - 16);
             cpu.regs.set_reg(1, SRAM);
+            cpu.regs.set_reg(2, 500);
+        });
+        assert_eq!(b.cpu.executer_noyau(Noyau::Copier, &mut b.bus, &mut b.periph, 1000), 0);
+        // Source dans les peripheriques : leur lecture a des effets.
+        let mut b = banc(&COPIER, 7, &|cpu, _| {
+            cpu.regs.set_reg(0, SRAM);
+            cpu.regs.set_reg(1, 0x4000_1000);
             cpu.regs.set_reg(2, 500);
         });
         assert_eq!(b.cpu.executer_noyau(Noyau::Copier, &mut b.bus, &mut b.periph, 1000), 0);
