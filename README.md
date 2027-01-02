@@ -175,6 +175,8 @@ sh scripts/make_macos_dmg.sh
 
 Forty-nine hardware analysis probes live in `examples/`, taking `<dump.bin> <key hex>`. Tests requiring local dumps read `SONIX_DEVICE_KEY` and `SONIX_DUMPS` and skip cleanly when unset.
 
+To check that a change keeps the emulation exact, record play sessions and replay them headless. Start the app with the environment variable `CAPYBARA_ENREGISTRER` set to a folder: each session is saved in a dated subfolder, as a starting state and a log of inputs with checkpoints. `cargo run --release --example rejouer -- <dump.bin> <key hex> <session folder>` replays one and prints `REPLAY MATCHES` or the mismatches. `golden_make` turns a cold boot, a recovery point or a recorded session into a golden reference whose checkpoints also hash memory and registers: make references with a build from before a change, then replay them with the change. A session holds your console's state and replays only with the dump it was recorded on, so keep sessions with your dumps rather than in the repository.
+
 ### Support
 
 If this work is useful to you:

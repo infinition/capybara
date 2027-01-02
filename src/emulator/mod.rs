@@ -4,6 +4,7 @@ pub mod catalogue;
 pub mod compagnon;
 pub mod cpu;
 pub mod edition;
+pub mod enregistrement;
 pub mod etat;
 pub mod loader;
 pub mod my_lab_sd;
