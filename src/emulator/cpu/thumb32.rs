@@ -495,7 +495,9 @@ impl Thumb32 {
         nvic: &mut Nvic,
     ) -> StepResult {
         // 7. 32-bit Single Data Transfer: LDR / STR (Byte, Halfword, Word)
-        if (w1 & 0xFE00) == 0xF800 || (w1 & 0xFE00) == 0xF900 {
+        // Le masque laisse le bit 8 libre : 0xF800 couvre 0xF800 a 0xF9FF,
+        // la variante signee comprise.
+        if (w1 & 0xFE00) == 0xF800 {
             let is_ldr = (w1 & 0x0010) != 0;
             // La largeur est codee en w1[6:5], pas en w1[8:7] : LDR.W etait lu
             // comme un LDRH et ne ramenait que les 16 bits de poids faible.
